@@ -117,6 +117,12 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 			w.hasData = true
 			// golang's internal/poll.FD.RawRead will Use a zero-byte read as a way to get notified when this
 			// socket is readable if we return false. So the `recv` syscall will not block the system thread.
+			//
+			// Nothing was read, so the slots kept from the previous (possibly partial) batch are
+			// empty and the poller may stay parked until the peer sends again: give them back
+			// instead of pinning up to BatchSize empty buffers for the whole idle period.
+			// They are acquired again after readiness.
+			w.releaseBuffers()
 			return false
 		}
 		for i := range w.buffers {
@@ -147,6 +153,10 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 					break
 				}
 			}
+		} else {
+			// WSAEWOULDBLOCK, EOF or a read error: no buffer is handed to the caller, so
+			// none may stay referenced by the waiter.
+			w.releaseBuffers()
 		}
 		if w.readErr == windows.WSAEWOULDBLOCK {
 			return false
@@ -160,15 +170,30 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 	return false
 }
 
+// releaseBuffers gives back every batch slot the waiter still owns. Slots already handed to
+// the caller were cleared by WaitReadBuffers, so this cannot release a buffer the writer owns.
+func (w *vectorisedSyscallReadWaiter) releaseBuffers() {
+	for i := range w.buffers {
+		if w.buffers[i] != nil {
+			w.buffers[i].Release()
+			w.buffers[i] = nil
+		}
+	}
+	clear(w.iovecList)
+	w.readBuffers = 0
+}
+
 func (w *vectorisedSyscallReadWaiter) WaitReadBuffers() (buffers []*buf.Buffer, err error) {
 	if w.readFunc == nil {
 		return nil, os.ErrInvalid
 	}
 	err = w.rawConn.Read(w.readFunc)
 	if err != nil {
+		w.releaseBuffers()
 		return
 	}
 	if w.readErr != nil {
+		w.releaseBuffers()
 		if w.readErr == io.EOF {
 			return nil, io.EOF
 		}

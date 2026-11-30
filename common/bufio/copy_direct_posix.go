@@ -135,9 +135,20 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 		}
 		//goland:noinspection GoDirectComparisonOfErrors
 		if readErrno == unix.EAGAIN || readErrno == unix.EWOULDBLOCK {
+			// Nothing was read, so the read function is about to hand control back to the
+			// poller and the goroutine may stay parked until the peer sends again. The
+			// buffers contain no data: give them back instead of pinning a batch (up to
+			// BatchSize * 64 KiB once the copy has grown) for the whole idle period. The
+			// next call acquires them again after readiness. The single-buffer waiter
+			// already behaves this way.
+			w.releaseBuffers()
 			return false
 		} else if readErrno != 0 {
+			// readN is a uintptr and a failed readv returns -1, so it must not be tested
+			// against zero or used as a length here: a failed read hands nothing over.
 			w.readErr = readErrno
+			w.releaseBuffers()
+			return true
 		} else {
 			w.readErr = nil
 		}
@@ -155,13 +166,29 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 					break
 				}
 			}
-		}
-		if readN == 0 && w.readErr == nil {
+		} else {
+			// EOF: no buffer is handed to the caller, so none may stay referenced by the
+			// waiter. The unused slots kept for the next batch would otherwise leak to the
+			// garbage collector with the waiter.
+			w.releaseBuffers()
 			w.readErr = io.EOF
 		}
 		return true
 	}
 	return false
+}
+
+// releaseBuffers gives back every batch slot the waiter still owns. Slots already handed to
+// the caller were cleared by WaitReadBuffers, so this cannot release a buffer the writer owns.
+func (w *vectorisedSyscallReadWaiter) releaseBuffers() {
+	for i := range w.buffers {
+		if w.buffers[i] != nil {
+			w.buffers[i].Release()
+			w.buffers[i] = nil
+		}
+	}
+	clear(w.iovecList)
+	w.readBuffers = 0
 }
 
 func (w *vectorisedSyscallReadWaiter) WaitReadBuffers() (buffers []*buf.Buffer, err error) {
@@ -170,9 +197,11 @@ func (w *vectorisedSyscallReadWaiter) WaitReadBuffers() (buffers []*buf.Buffer, 
 	}
 	err = w.rawConn.Read(w.readFunc)
 	if err != nil {
+		w.releaseBuffers()
 		return
 	}
 	if w.readErr != nil {
+		w.releaseBuffers()
 		if w.readErr == io.EOF {
 			return nil, io.EOF
 		}
