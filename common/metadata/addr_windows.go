@@ -48,23 +48,38 @@ func AddrPortFromRawSockaddr(sa *windows.RawSockaddr) netip.AddrPort {
 	}
 }
 
-func AddrPortToRawSockaddr(addrPort netip.AddrPort, forceInet6 bool) (name unsafe.Pointer, nameLen int32) {
+// AddrPortToRawSockaddrAny writes the sockaddr for addrPort into name and returns the byte count to
+// hand to Winsock. RawSockaddrAny is Winsock's 128-byte union while a concrete sockaddr is only 16
+// bytes (IPv4) or 28 bytes (IPv6), so the conversion has to narrow: writing into a caller-owned
+// RawSockaddrAny keeps every access inside the larger allocation. Widening a pointer to one of the
+// small values into *RawSockaddrAny instead reaches past the allocation it came from, which is what
+// the checkptr instrumentation behind -race rejects as "converted pointer straddles multiple
+// allocations" - the fatal that TestWriteVectorisedPacket used to hit on Windows.
+//
+// This is also the cheaper shape on the data path: no allocation per call, and nothing escapes.
+func AddrPortToRawSockaddrAny(name *windows.RawSockaddrAny, addrPort netip.AddrPort, forceInet6 bool) int32 {
+	*name = windows.RawSockaddrAny{}
 	if addrPort.Addr().Is4() && !forceInet6 {
-		sa := windows.RawSockaddrInet4{
-			Family: windows.AF_INET,
-			Addr:   addrPort.Addr().As4(),
-		}
+		sa := (*windows.RawSockaddrInet4)(unsafe.Pointer(name))
+		sa.Family = windows.AF_INET
+		sa.Addr = addrPort.Addr().As4()
 		binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&sa.Port))[:], addrPort.Port())
-		name = unsafe.Pointer(&sa)
-		nameLen = int32(unsafe.Sizeof(sa))
-	} else {
-		sa := windows.RawSockaddrInet6{
-			Family: windows.AF_INET6,
-			Addr:   addrPort.Addr().As16(),
-		}
-		binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&sa.Port))[:], addrPort.Port())
-		name = unsafe.Pointer(&sa)
-		nameLen = int32(unsafe.Sizeof(sa))
+		return int32(unsafe.Sizeof(*sa))
 	}
-	return
+	sa := (*windows.RawSockaddrInet6)(unsafe.Pointer(name))
+	sa.Family = windows.AF_INET6
+	sa.Addr = addrPort.Addr().As16()
+	binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&sa.Port))[:], addrPort.Port())
+	return int32(unsafe.Sizeof(*sa))
+}
+
+// AddrPortToRawSockaddr returns a pointer and length Winsock can be handed. The pointed-to object is
+// a full RawSockaddrAny rather than the 16/28-byte concrete sockaddr, so a caller that reinterprets
+// the result as *RawSockaddrAny - which every Windows Winsock entry point requires - stays within
+// the allocation it came from. Prefer AddrPortToRawSockaddrAny: it writes into a caller-owned union
+// and needs no allocation.
+func AddrPortToRawSockaddr(addrPort netip.AddrPort, forceInet6 bool) (name unsafe.Pointer, nameLen int32) {
+	var rawName windows.RawSockaddrAny
+	nameLen = AddrPortToRawSockaddrAny(&rawName, addrPort, forceInet6)
+	return unsafe.Pointer(&rawName), nameLen
 }

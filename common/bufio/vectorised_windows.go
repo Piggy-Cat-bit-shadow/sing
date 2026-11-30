@@ -69,7 +69,10 @@ func (w *SyscallVectorisedPacketWriter) WriteVectorisedPacket(buffers []*buf.Buf
 	var n uint32
 	var innerErr error
 	err := w.rawConn.Write(func(fd uintptr) (done bool) {
-		name, nameLen := M.AddrPortToRawSockaddr(destination.AddrPort(), w.localAddr.Addr().Is6())
+		// Write into a stack RawSockaddrAny and hand Winsock &rawName directly: WSASendTo takes a
+		// *RawSockaddrAny, so no pointer conversion is needed and nothing has to escape.
+		var rawName windows.RawSockaddrAny
+		nameLen := M.AddrPortToRawSockaddrAny(&rawName, destination.AddrPort(), w.localAddr.Addr().Is6())
 		var bufs *windows.WSABuf
 		if len(iovecList) > 0 {
 			bufs = &iovecList[0]
@@ -80,7 +83,7 @@ func (w *SyscallVectorisedPacketWriter) WriteVectorisedPacket(buffers []*buf.Buf
 			uint32(len(iovecList)),
 			&n,
 			0,
-			(*windows.RawSockaddrAny)(name),
+			&rawName,
 			nameLen,
 			nil,
 			nil)
