@@ -49,8 +49,9 @@ func AddrPortFromRawSockaddr(sa *windows.RawSockaddr) netip.AddrPort {
 }
 
 // AddrPortToRawSockaddrAny writes the sockaddr for addrPort into name and returns the byte count to
-// hand to Winsock. RawSockaddrAny is Winsock's 128-byte union while a concrete sockaddr is only 16
-// bytes (IPv4) or 28 bytes (IPv6), so the conversion has to narrow: writing into a caller-owned
+// hand to Winsock. RawSockaddrAny is larger than either concrete sockaddr - unsafe.Sizeof gives 16
+// for RawSockaddrInet4 and 28 for RawSockaddrInet6, while RawSockaddrAny is the 16-byte RawSockaddr
+// plus 100 bytes of padding - so the conversion has to narrow: writing into a caller-owned
 // RawSockaddrAny keeps every access inside the larger allocation. Widening a pointer to one of the
 // small values into *RawSockaddrAny instead reaches past the allocation it came from, which is what
 // the checkptr instrumentation behind -race rejects as "converted pointer straddles multiple
