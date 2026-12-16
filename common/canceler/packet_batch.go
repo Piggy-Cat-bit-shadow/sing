@@ -189,12 +189,7 @@ func (w *timeoutConnectedPacketReadWaiter) WaitReadConnectedPackets() ([]*buf.Bu
 		if err == nil {
 			w.updateActive()
 			return buffers, destination, nil
-		} else if E.IsTimeout(err) {
-			if w.isInactive() {
-				w.cancel(err)
-				return nil, M.Socksaddr{}, err
-			}
-		} else {
+		} else if !E.IsTimeout(err) || w.handleReadTimeout(err) {
 			return nil, M.Socksaddr{}, err
 		}
 	}

@@ -161,12 +161,7 @@ func (w *timeoutPacketBatchReadWaiter) WaitReadPackets() (buffers []*buf.Buffer,
 		if err == nil {
 			w.updateActive()
 			return buffers, destinations, nil
-		} else if E.IsTimeout(err) {
-			if w.isInactive() {
-				w.cancel(err)
-				return nil, nil, err
-			}
-		} else {
+		} else if !E.IsTimeout(err) || w.handleReadTimeout(err) {
 			return nil, nil, err
 		}
 	}
