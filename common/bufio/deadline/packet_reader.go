@@ -69,11 +69,14 @@ func (r *packetReader) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 
 func (r *packetReader) pipeReadFrom(pLen int) {
 	buffer := buf.NewSize(pLen)
-	n, addr, err := r.TimeoutPacketReader.ReadFrom(buffer.FreeBytes())
-	buffer.Truncate(n)
+	// ReadPacket, not ReadFrom + SocksaddrFromNet: a net.Addr cannot carry a domain, so the
+	// ReadFrom round trip turned a FQDN datagram destination (UoT's per-datagram destinations)
+	// into an address with only the port left. The packet reader exists to add a deadline, not
+	// to rewrite the destination.
+	destination, err := r.TimeoutPacketReader.ReadPacket(buffer)
 	r.result <- &packetReadResult{
 		buffer:      buffer,
-		destination: M.SocksaddrFromNet(addr),
+		destination: destination,
 		err:         err,
 	}
 	r.done <- struct{}{}
