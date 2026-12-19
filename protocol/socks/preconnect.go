@@ -113,6 +113,11 @@ const (
 	// tight loop: log storm, TCP flood, auth flood.
 	preconnectBackoffMin = 500 * time.Millisecond
 	preconnectBackoffMax = 30 * time.Second
+
+	// preconnectCloseWait bounds Close's wait for the refill loop. The loop is
+	// cancelled through its context and never blocks on a dial itself, so this is a
+	// safety net for an unexpected scheduler stall, not the normal exit path.
+	preconnectCloseWait = time.Second
 )
 
 func newPreconnectPool(client *Client, options PreconnectOptions) *preconnectPool {
@@ -197,13 +202,21 @@ func (p *preconnectPool) discard(conn *authenticatedConn) {
 	}
 }
 
-// start launches the refill loop once. Calling it more than once is safe.
+// start launches the refill loop once. Calling it more than once is safe, and a
+// closed pool never publishes a loop: the closed check and the registration of the
+// cancel function happen under the same lock Close uses.
 func (p *preconnectPool) start() {
+	p.mu.Lock()
+	if p.closed || p.cancel != nil {
+		p.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
 	p.startOnce.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		p.cancel = cancel
 		go p.loop(ctx)
 	})
+	p.mu.Unlock()
 }
 
 // Close stops the pool and closes every parked connection. It is idempotent.
@@ -216,12 +229,18 @@ func (p *preconnectPool) Close() error {
 	p.closed = true
 	parked := p.idle
 	p.idle = nil
+	p.pending = 0
 	cancel := p.cancel
 	p.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
-		<-p.done
+		timer := time.NewTimer(preconnectCloseWait)
+		select {
+		case <-p.done:
+		case <-timer.C:
+		}
+		timer.Stop()
 	}
 	for _, conn := range parked {
 		conn.conn.Close()
@@ -257,7 +276,7 @@ func (p *preconnectPool) loop(ctx context.Context) {
 			timerC = nil
 		}
 		for p.needsRefill(ctx) {
-			conn, err := p.dial(ctx)
+			conn, err := p.dialForLoop(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -281,6 +300,50 @@ func (p *preconnectPool) loop(ctx context.Context) {
 			p.releasePending()
 			p.put(conn)
 		}
+	}
+}
+
+type preconnectDialResult struct {
+	conn *authenticatedConn
+	err  error
+}
+
+// dialForLoop runs one refill dial without letting the loop - or Close - depend on
+// the dialer returning promptly after its context is cancelled. A dialer that
+// ignores cancellation is still possible, and Close must remain bounded; the
+// goroutine that owns the dial then owns the cleanup of whatever socket it
+// eventually produces after the pool was closed.
+func (p *preconnectPool) dialForLoop(ctx context.Context) (*authenticatedConn, error) {
+	result := make(chan preconnectDialResult)
+	go func() {
+		conn, err := p.dial(ctx)
+		if err != nil {
+			select {
+			case result <- preconnectDialResult{err: err}:
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case result <- preconnectDialResult{conn: conn}:
+		case <-ctx.Done():
+			if conn != nil {
+				p.discard(conn)
+			}
+		}
+	}()
+	select {
+	case dialResult := <-result:
+		if dialResult.err != nil {
+			return nil, dialResult.err
+		}
+		if ctx.Err() != nil {
+			p.discard(dialResult.conn)
+			return nil, ctx.Err()
+		}
+		return dialResult.conn, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -347,10 +410,10 @@ func (p *preconnectPool) idleCount() int {
 //   - stopWarm() returns false: the callback has fired or is still running, so the warm connection is
 //     being closed (the caller also closes the returned result before dropping it), even if a successful
 //     reply was already buffered. Check the original caller context:
-//       * cancelled -> do not hand off and do NOT retry (nobody is waiting for the request);
-//       * still valid (the derived handshake budget expired) -> treat the warm connection as stale and
-//         fall back to exactly ONE cold attempt, accepting the duplicate CONNECT the proxy has already
-//         seen.
+//   - cancelled -> do not hand off and do NOT retry (nobody is waiting for the request);
+//   - still valid (the derived handshake budget expired) -> treat the warm connection as stale and
+//     fall back to exactly ONE cold attempt, accepting the duplicate CONNECT the proxy has already
+//     seen.
 //
 // A failure BEFORE the command is accepted (stale, reset, rejected) closes the connection and asks for
 // exactly one cold retry for the same reason. A failure AFTER a successful hand-off is never retried,
