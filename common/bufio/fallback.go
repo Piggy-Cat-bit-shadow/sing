@@ -36,7 +36,7 @@ func (c *FallbackPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error
 	if buffer.Start() > 0 {
 		copy(p, buffer.Bytes())
 	}
-	addr = destination.UDPAddr()
+	addr = destination.NetAddr()
 	return
 }
 

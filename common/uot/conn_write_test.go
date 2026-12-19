@@ -32,6 +32,19 @@ func (c *countingConn) RemoteAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2}
 }
 
+// connectPayloadBuffer is the shape the copy engine hands to WritePacket: the
+// destination's advertised FrontHeadroom (2 bytes for the length prefix on a
+// connected UoT connection) is already reserved. WritePacket writes that header in
+// place; a bare buf.As has zero front headroom and violates the contract.
+func connectPayloadBuffer(payload []byte) *buf.Buffer {
+	buffer := buf.NewSize(uotConnFrontHeadroomConnected + len(payload))
+	buffer.Resize(uotConnFrontHeadroomConnected, 0)
+	_, _ = buffer.Write(payload)
+	return buffer
+}
+
+const uotConnFrontHeadroomConnected = 2
+
 // TestWritePacketReusesOneVectorisedWriter guards the change that kept vectorised writes alive over a
 // lazily created connection: the writer must be built once and reused, not rebuilt per packet.
 //
@@ -43,7 +56,7 @@ func TestWritePacketReusesOneVectorisedWriter(t *testing.T) {
 	conn := &countingConn{}
 	uotConn := NewConn(conn, Request{IsConnect: true})
 
-	if err := uotConn.WritePacket(buf.As([]byte("first")), M.Socksaddr{}); err != nil {
+	if err := uotConn.WritePacket(connectPayloadBuffer([]byte("first")), M.Socksaddr{}); err != nil {
 		t.Fatalf("first WritePacket: %v", err)
 	}
 	if uotConn.writer == nil {
@@ -52,7 +65,7 @@ func TestWritePacketReusesOneVectorisedWriter(t *testing.T) {
 	firstWriter := uotConn.writer
 	writesAfterFirst := len(conn.writes)
 
-	if err := uotConn.WritePacket(buf.As([]byte("second")), M.Socksaddr{}); err != nil {
+	if err := uotConn.WritePacket(connectPayloadBuffer([]byte("second")), M.Socksaddr{}); err != nil {
 		t.Fatalf("second WritePacket: %v", err)
 	}
 	if uotConn.writer != firstWriter {
@@ -90,7 +103,7 @@ func TestWritePacketFramesAConnectPayload(t *testing.T) {
 	uotConn := NewConn(conn, Request{IsConnect: true})
 
 	payload := []byte("abcd")
-	if err := uotConn.WritePacket(buf.As(payload), M.Socksaddr{}); err != nil {
+	if err := uotConn.WritePacket(connectPayloadBuffer(payload), M.Socksaddr{}); err != nil {
 		t.Fatalf("WritePacket: %v", err)
 	}
 

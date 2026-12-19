@@ -53,7 +53,7 @@ func (c *unidirectionalNATPacketConn) WriteTo(p []byte, addr net.Addr) (n int, e
 			Port: destination.Port,
 		}
 	}
-	return c.NetPacketConn.WriteTo(p, destination.UDPAddr())
+	return c.NetPacketConn.WriteTo(p, destination.NetAddr())
 }
 
 func (c *unidirectionalNATPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
@@ -102,7 +102,7 @@ func (c *unidirectionalNATPacketConn) UpdateDestination(destinationAddress netip
 }
 
 func (c *unidirectionalNATPacketConn) RemoteAddr() net.Addr {
-	return c.destination.UDPAddr()
+	return c.destination.NetAddr()
 }
 
 func (c *unidirectionalNATPacketConn) Upstream() any {
@@ -128,7 +128,7 @@ func (c *bidirectionalNATPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, e
 			Port: destination.Port,
 		}
 	}
-	addr = destination.UDPAddr()
+	addr = destination.NetAddr()
 	return
 }
 
@@ -141,7 +141,7 @@ func (c *bidirectionalNATPacketConn) WriteTo(p []byte, addr net.Addr) (n int, er
 			Port: destination.Port,
 		}
 	}
-	return c.NetPacketConn.WriteTo(p, destination.UDPAddr())
+	return c.NetPacketConn.WriteTo(p, destination.NetAddr())
 }
 
 func (c *bidirectionalNATPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
@@ -209,7 +209,7 @@ func (c *bidirectionalNATPacketConn) Upstream() any {
 }
 
 func (c *bidirectionalNATPacketConn) RemoteAddr() net.Addr {
-	return c.destination.UDPAddr()
+	return c.destination.NetAddr()
 }
 
 type destinationNATPacketConn struct {
@@ -224,14 +224,14 @@ func (c *destinationNATPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err
 		return
 	}
 	if M.SocksaddrFromNet(addr) == c.origin {
-		addr = c.destination.UDPAddr()
+		addr = c.destination.NetAddr()
 	}
 	return
 }
 
 func (c *destinationNATPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	if M.SocksaddrFromNet(addr) == c.destination {
-		addr = c.origin.UDPAddr()
+		addr = c.origin.NetAddr()
 	}
 	return c.NetPacketConn.WriteTo(p, addr)
 }
@@ -289,7 +289,7 @@ func (c *destinationNATPacketConn) Upstream() any {
 }
 
 func (c *destinationNATPacketConn) RemoteAddr() net.Addr {
-	return c.destination.UDPAddr()
+	return c.destination.NetAddr()
 }
 
 func socksaddrWithoutPort(destination M.Socksaddr) M.Socksaddr {

@@ -86,7 +86,7 @@ func NewUnbindPacketConnWithAddr(conn net.Conn, addr M.Socksaddr) N.NetPacketCon
 func (c *UnbindPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	n, err = c.ExtendedConn.Read(p)
 	if err == nil {
-		addr = c.addr.UDPAddr()
+		addr = c.addr.NetAddr()
 	}
 	return
 }
@@ -151,7 +151,7 @@ func (c *serverPacketConn) ReadBuffer(buffer *buf.Buffer) error {
 }
 
 func (c *serverPacketConn) Write(p []byte) (n int, err error) {
-	return c.NetPacketConn.WriteTo(p, c.remoteDestination().UDPAddr())
+	return c.NetPacketConn.WriteTo(p, c.remoteDestination().NetAddr())
 }
 
 func (c *serverPacketConn) WriteBuffer(buffer *buf.Buffer) error {

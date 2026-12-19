@@ -97,6 +97,18 @@ func (ap Socksaddr) UDPAddr() *net.UDPAddr {
 	}
 }
 
+// NetAddr returns the address in a form that can pass through a net.Addr
+// interface without losing the destination. A domain destination has no
+// *net.UDPAddr representation, so the Socksaddr value itself is returned: it
+// implements net.Addr and SocksaddrFromNet recognises it and keeps the FQDN
+// instead of parsing the rendered ":port" string into an empty IP.
+func (ap Socksaddr) NetAddr() net.Addr {
+	if ap.IsDomain() {
+		return ap
+	}
+	return ap.UDPAddr()
+}
+
 func (ap Socksaddr) AddrPort() netip.AddrPort {
 	if debug.Enabled {
 		ap.CheckBadAddr()

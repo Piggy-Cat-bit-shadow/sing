@@ -73,7 +73,7 @@ func (c *Conn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	}
 	n, err = io.ReadFull(c.Conn, p[:length])
 	if err == nil {
-		addr = destination.UDPAddr()
+		addr = destination.NetAddr()
 	}
 	return
 }
