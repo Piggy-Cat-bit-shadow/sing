@@ -104,6 +104,11 @@ func copyWithCounters(destination io.Writer, source io.Reader, originSource io.R
 		extendedSource = NewExtendedReader(sourceReader)
 		readWaitOptions := N.NewReadWaitOptions(extendedSource, extendedDestination)
 		readWaitOptions.BatchSize = session.options.ReadWaitOptions.BatchSize
+		// A grant belongs to the whole copy session, not to the stage that asked for
+		// it. Without carrying IncreaseBuffer across the refresh, the first read after
+		// a handshake restart would allocate the small buffer again even though this
+		// direction is still holding the permit.
+		readWaitOptions.IncreaseBuffer = session.increaseBufferGranted
 		session.options.ReadWaitOptions = readWaitOptions
 		session.options.ReadCounters = readCounters
 		session.options.WriteCounters = writeCounters
@@ -115,6 +120,11 @@ func copyWithCounters(destination io.Writer, source io.Reader, originSource io.R
 		handled, directN, directErr := copyDirect(sourceReader, destinationWriter, session.options.ReadCounters, session.options.WriteCounters)
 		n += directN
 		if handled {
+			// Direct/splice does not enter the userspace growth loop, so it never asks
+			// the permit. Its successful bytes still belong to this copy session: if
+			// the handshake restarts and the remaining copy falls back to userspace,
+			// the threshold/retry milestones start from everything already delivered.
+			session.increaseBufferTransferred += directN
 			if errors.Is(directErr, N.ErrHandshakeCompleted) {
 				refreshUnwrap()
 				continue
@@ -239,10 +249,10 @@ func copyExtendedWithPool(session *CopySession, destination N.ExtendedWriter, so
 			return
 		}
 		notFirstTime = true
-		if !options.IncreaseBuffer && session.options.IncreaseBufferAfter > 0 && n >= session.options.IncreaseBufferAfter {
+		if !options.IncreaseBuffer && session.options.IncreaseBufferAfter > 0 && session.increaseBufferTransferred >= session.options.IncreaseBufferAfter {
 			// The decision is made exactly at the growth boundary, and only then: a
 			// direction that never reaches this point never asks the seam.
-			if session.tryIncreaseBuffer(n) {
+			if session.tryIncreaseBuffer(session.increaseBufferTransferred) {
 				options.IncreaseBuffer = true
 			}
 		}

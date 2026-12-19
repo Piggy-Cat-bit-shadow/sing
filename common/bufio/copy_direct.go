@@ -24,6 +24,15 @@ func copyDirect(source io.Reader, destination io.Writer, readCounters []N.CountF
 
 func copyWaitWithPool(session *CopySession, destination N.ExtendedWriter, source N.ExtendedReader, readWaiter N.ReadWaiter, options N.ReadWaitOptions) (handled bool, n int64, err error) {
 	handled = true
+	if options.IncreaseBuffer {
+		// The growth decision was made before a handshake restart. copyExtended has
+		// already initialised the waiter with the enlarged options; this call restores
+		// the vectorised switch that the normal growth boundary would otherwise skip
+		// because IncreaseBuffer is already true.
+		if switched, switchedN, switchedErr := copyWaitVectorisedIfAvailable(session, destination, source, readWaiter, options, 0); switched {
+			return handled, switchedN, switchedErr
+		}
+	}
 	var (
 		buffer       *buf.Buffer
 		notFirstTime bool
@@ -51,26 +60,35 @@ func copyWaitWithPool(session *CopySession, destination N.ExtendedWriter, source
 			return
 		}
 		notFirstTime = true
-		if !options.IncreaseBuffer && session.options.IncreaseBufferAfter > 0 && n >= session.options.IncreaseBufferAfter {
+		if !options.IncreaseBuffer && session.options.IncreaseBufferAfter > 0 && session.increaseBufferTransferred >= session.options.IncreaseBufferAfter {
 			// Decide at the real growth boundary, not at copy start. A refusal keeps
 			// the small buffer and is retried only at a bounded milestone, so a quiet
 			// direction holds nothing and a refused one does not poll per read.
-			if !session.tryIncreaseBuffer(n) {
+			if !session.tryIncreaseBuffer(session.increaseBufferTransferred) {
 				continue
 			}
 			options.IncreaseBuffer = true
-			vectorisedReadWaiter, isVectorisedReadWaiter := CreateVectorisedReadWaiter(source)
-			vectorisedWriter, isVectorisedWriter := CreateVectorisedWriter(destination)
-			if !isVectorisedReadWaiter || !isVectorisedWriter {
-				readWaiter.InitializeReadWaiter(options)
-				continue
-			} else {
-				vectorisedReadWaiter.InitializeReadWaiter(options)
+			if switched, switchedN, switchedErr := copyWaitVectorisedIfAvailable(session, destination, source, readWaiter, options, n); switched {
+				return handled, switchedN, switchedErr
 			}
-			n, err = copyWaitVectorisedWithPool(session, vectorisedWriter, vectorisedReadWaiter, n)
-			return
+			continue
 		}
 	}
+}
+
+// copyWaitVectorisedIfAvailable performs the vectorised upgrade that follows a
+// growth grant. It reports false (after re-initialising the plain waiter with the
+// new options) when the source or destination cannot vectorise.
+func copyWaitVectorisedIfAvailable(session *CopySession, destination N.ExtendedWriter, source N.ExtendedReader, readWaiter N.ReadWaiter, options N.ReadWaitOptions, inputN int64) (handled bool, n int64, err error) {
+	vectorisedReadWaiter, isVectorisedReadWaiter := CreateVectorisedReadWaiter(source)
+	vectorisedWriter, isVectorisedWriter := CreateVectorisedWriter(destination)
+	if !isVectorisedReadWaiter || !isVectorisedWriter {
+		readWaiter.InitializeReadWaiter(options)
+		return false, inputN, nil
+	}
+	vectorisedReadWaiter.InitializeReadWaiter(options)
+	n, err = copyWaitVectorisedWithPool(session, vectorisedWriter, vectorisedReadWaiter, inputN)
+	return true, n, err
 }
 
 func copyWaitVectorisedWithPool(session *CopySession, vectorisedWriter N.VectorisedWriter, readWaiter N.VectorisedReadWaiter, inputN int64) (n int64, err error) {

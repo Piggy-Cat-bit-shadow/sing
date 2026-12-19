@@ -25,6 +25,10 @@ import (
 // pressure can still grow when capacity frees up, without a decision or a lock on every
 // read.
 //
+// The growth decision and its byte count belong to the whole copy session, not to one
+// handshake stage: a grant keeps the enlarged buffer across a handshake restart, and a
+// refusal's RetryAt milestone continues from the cumulative bytes already delivered.
+//
 // A nil seam keeps the pre-existing behaviour: the switch happens unconditionally once
 // the threshold is reached.
 type IncreaseBufferPermit func() (release func(), granted bool)
@@ -57,6 +61,17 @@ type CopySession struct {
 	// buffer and a permit release is owed. It is set at most once and cleared exactly
 	// once, on the copy's exit path.
 	increaseBufferRelease func()
+	// increaseBufferGranted records that this session decided to grow, independently
+	// of whether the permit returned a release callback: a nil release is a valid
+	// exempt grant and must still stop later permit asks. It is also what carries the
+	// decision across refreshUnwrap/ResetHandshake, so the enlarged buffer survives a
+	// handshake restart.
+	increaseBufferGranted bool
+	// increaseBufferTransferred is the number of bytes successfully delivered by
+	// this copy session so far. The growth threshold and the post-refusal RetryAt
+	// milestone are both measured in these whole-session bytes: a handshake restart
+	// (or a direct-to-userspace fallback) must not restart the count at zero.
+	increaseBufferTransferred int64
 	// increaseBufferRetryAt is the copied-byte count at which a refused seam may be
 	// asked again. It is only consulted after the configured threshold is reached, so
 	// an unrefused copy never reads it.
@@ -80,6 +95,7 @@ func (s *CopySession) ResetHandshake() {
 }
 
 func (s *CopySession) Transfer(n int64) error {
+	s.increaseBufferTransferred += n
 	if s.onTransfer == nil {
 		return nil
 	}
@@ -99,9 +115,10 @@ func (s *CopySession) resetTransferHook() {
 // and so only one release is stored.
 func (s *CopySession) tryIncreaseBuffer(n int64) bool {
 	if s.options.IncreaseBufferPermit == nil {
+		s.increaseBufferGranted = true
 		return true
 	}
-	if s.increaseBufferRelease != nil {
+	if s.increaseBufferGranted {
 		return true
 	}
 	if n < s.increaseBufferRetryAt {
@@ -116,6 +133,7 @@ func (s *CopySession) tryIncreaseBuffer(n int64) bool {
 		s.increaseBufferRetryAt = n + retryAfter
 		return false
 	}
+	s.increaseBufferGranted = true
 	s.increaseBufferRelease = release
 	return true
 }
