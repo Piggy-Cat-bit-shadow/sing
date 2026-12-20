@@ -159,13 +159,21 @@ func ReadResponse(reader varbin.Reader) (response Response, err error) {
 }
 
 func WriteResponse(writer io.Writer, response Response) error {
+	address := response.Destination.Addr.Unmap()
+	if !address.Is4() {
+		// SOCKS4 replies are a fixed eight bytes carrying an IPv4 address. Failure
+		// replies are built without a Destination, and a connection accepted on an
+		// IPv6 local address has no IPv4 destination to report; both must still
+		// produce a well-formed frame instead of silently truncating the address.
+		address = netip.IPv4Unspecified()
+	}
 	buffer := buf.NewSize(8)
 	defer buffer.Release()
 	common.Must(
 		buffer.WriteByte(0),
 		buffer.WriteByte(response.ReplyCode),
 		binary.Write(buffer, binary.BigEndian, response.Destination.Port),
-		common.Error(buffer.Write(response.Destination.Addr.AsSlice())),
+		common.Error(buffer.Write(address.AsSlice())),
 	)
 	return common.Error(writer.Write(buffer.Bytes()))
 }
