@@ -58,12 +58,14 @@ type Client struct {
 	username         string
 	password         string
 	handshakeTimeout time.Duration
-	preconnect       *preconnectPool}
+	preconnect       *preconnectPool
+}
 
 // warmReplyReadHook is a TEST SEAM, nil in production: it runs after a warm command's reply has been
 // read and before the cancellation callback is stopped, which is the exact interleaving the
 // independent review used to show that a cancelled hand-off could still deliver a closed connection.
 var warmReplyReadHook func()
+
 func NewClient(dialer N.Dialer, serverAddr M.Socksaddr, version Version, username string, password string) *Client {
 	return &Client{
 		version:    version,
