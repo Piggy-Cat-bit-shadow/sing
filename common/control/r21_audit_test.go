@@ -72,7 +72,10 @@ func TestAuditControlRawAndAppend(t *testing.T) {
 		t.Fatalf("Append order = %v err=%v", order, err)
 	}
 	order = nil
-	oldFail := func(string, string, syscall.RawConn) error { order = append(order, "old"); return errors.New("old fail") }
+	oldFail := func(string, string, syscall.RawConn) error {
+		order = append(order, "old")
+		return errors.New("old fail")
+	}
 	if err := control.Append(oldFail, newFunc)("tcp", "127.0.0.1:1", nil); err == nil || strings.Join(order, ",") != "old" {
 		t.Fatalf("failing old must short-circuit: %v", order)
 	}
