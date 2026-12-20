@@ -30,6 +30,7 @@ type syscallPacketBatchWriter struct {
 	index          int
 	writeErr       syscall.Errno
 	messageTooLong bool
+	batchDelivered []bool
 }
 
 func createSyscallPacketBatchWriter(writer any) (N.PacketBatchWriter, bool) {
@@ -82,6 +83,7 @@ func (w *syscallPacketBatchWriter) writePacketBatch(buffers []*buf.Buffer, desti
 	w.pending = buffers
 	// Keep the cursor across poller wakeups so a partially sent batch is not replayed.
 	w.index = 0
+	w.batchDelivered = make([]bool, len(buffers))
 	w.writeErr, w.messageTooLong = 0, false
 	err := w.rawConn.Write(w.writeFunc)
 	if w.writeErr != 0 {
@@ -89,7 +91,7 @@ func (w *syscallPacketBatchWriter) writePacketBatch(buffers []*buf.Buffer, desti
 	} else if err == nil && w.messageTooLong {
 		err = os.NewSyscallError("sendto", syscall.EMSGSIZE)
 	}
-	return err
+	return wrapPacketBatchError(err, w.batchDelivered)
 }
 
 func (w *syscallPacketBatchWriter) write(fd uintptr) (done bool) {
@@ -97,6 +99,7 @@ func (w *syscallPacketBatchWriter) write(fd uintptr) (done bool) {
 		errno := w.send(int(fd), w.pending[w.index].Bytes(), &w.names[w.index], w.nameLens[w.index])
 		switch errno {
 		case 0:
+			w.batchDelivered[w.index] = true
 			w.index++
 		case syscall.EINTR:
 			continue

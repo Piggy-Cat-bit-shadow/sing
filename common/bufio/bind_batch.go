@@ -42,13 +42,20 @@ type boundConnectedPacketBatchWriter struct {
 }
 
 func (w *boundConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buffer) error {
+	originalCount := len(buffers)
+	var positionBuffer [DefaultPacketReadBatchSize]int
+	positions := positionBuffer[:0]
+	if originalCount > cap(positions) {
+		positions = make([]int, 0, originalCount)
+	}
 	count := 0
-	for _, buffer := range buffers {
+	for index, buffer := range buffers {
 		if buffer.IsEmpty() {
 			buffer.Release()
 			continue
 		}
 		buffers[count] = buffer
+		positions = append(positions, index)
 		count++
 	}
 	clear(buffers[count:])
@@ -67,7 +74,23 @@ func (w *boundConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []*b
 	for index := range w.destinations {
 		w.destinations[index] = destination
 	}
-	return w.writer.WritePacketBatch(buffers, w.destinations)
+	err := w.writer.WritePacketBatch(buffers, w.destinations)
+	if err == nil {
+		return nil
+	}
+	if delivered, ok := packetBatchDelivered(err, count); ok {
+		remapped := make([]bool, originalCount)
+		for index := range remapped {
+			// Empty packets were consumed (released) by this wrapper before the
+			// inner batch write. Mark them delivered; their length is zero.
+			remapped[index] = true
+		}
+		for compactIndex, success := range delivered {
+			remapped[positions[compactIndex]] = success
+		}
+		return wrapPacketBatchError(err, remapped)
+	}
+	return err
 }
 
 func (w *boundConnectedPacketBatchWriter) Upstream() any { return w.writer }

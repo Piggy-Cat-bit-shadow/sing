@@ -121,6 +121,31 @@ func copyWaitVectorisedWithPool(session *CopySession, vectorisedWriter N.Vectori
 	}
 }
 
+// settlePacketBatchError bills the packets that a failed batch writer reported
+// as delivered. A bare error (old writer, or a writer that cannot attribute
+// the failure) deliberately bills nothing: over-counting an unsent datagram is
+// worse than omitting an exceptional partial batch.
+func settlePacketBatchError(session *packetCopySession, dataLens []int, err error) (n int64, delivered bool, transferErr error) {
+	deliveredMask, ok := packetBatchDelivered(err, len(dataLens))
+	if !ok {
+		return 0, false, nil
+	}
+	settled := make([]int, 0, len(dataLens))
+	for index, success := range deliveredMask {
+		if success {
+			settled = append(settled, dataLens[index])
+			n += int64(dataLens[index])
+		}
+	}
+	if len(settled) == 0 {
+		return 0, false, nil
+	}
+	if transferErr = session.TransferBatch(settled); transferErr != nil {
+		return n, true, transferErr
+	}
+	return n, true, nil
+}
+
 func copyPacketWaitWithPool(session *packetCopySession, destinationConn N.PacketWriter, source N.PacketReadWaiter, notFirstTime bool) (handled bool, n int64, err error) {
 	handled = true
 	var (
@@ -246,7 +271,17 @@ func copyPacketBatchWaitWithPool(session *packetCopySession, destinationConn N.P
 			dataLens[index] = buffer.Len()
 		}
 		err = destinationConn.WritePacketBatch(buffers, destinations)
-		if err != nil && !N.IsPacketTooBig(err) {
+		if err != nil {
+			if partialN, delivered, partialErr := settlePacketBatchError(session, dataLens, err); delivered {
+				n += partialN
+				notFirstTime = true
+				if partialErr != nil {
+					return handled, n, partialErr
+				}
+			}
+			if N.IsPacketTooBig(err) {
+				continue
+			}
 			if !notFirstTime {
 				handshakeErr := N.ReportHandshakeFailure(session.originSource, err)
 				if handshakeErr != nil {
@@ -286,7 +321,17 @@ func copyPacketBatchToConnectedWaitWithPool(session *packetCopySession, destinat
 			dataLens[index] = buffer.Len()
 		}
 		err = destinationConn.WriteConnectedPacketBatch(buffers)
-		if err != nil && !N.IsPacketTooBig(err) {
+		if err != nil {
+			if partialN, delivered, partialErr := settlePacketBatchError(session, dataLens, err); delivered {
+				n += partialN
+				notFirstTime = true
+				if partialErr != nil {
+					return handled, n, partialErr
+				}
+			}
+			if N.IsPacketTooBig(err) {
+				continue
+			}
 			if !notFirstTime {
 				handshakeErr := N.ReportHandshakeFailure(session.originSource, err)
 				if handshakeErr != nil {
@@ -331,7 +376,17 @@ func copyConnectedPacketBatchWaitWithPool(session *packetCopySession, destinatio
 			dataLens[index] = buffer.Len()
 		}
 		err = destinationConn.WritePacketBatch(buffers, destinations)
-		if err != nil && !N.IsPacketTooBig(err) {
+		if err != nil {
+			if partialN, delivered, partialErr := settlePacketBatchError(session, dataLens, err); delivered {
+				n += partialN
+				notFirstTime = true
+				if partialErr != nil {
+					return handled, n, partialErr
+				}
+			}
+			if N.IsPacketTooBig(err) {
+				continue
+			}
 			if !notFirstTime {
 				handshakeErr := N.ReportHandshakeFailure(session.originSource, err)
 				if handshakeErr != nil {
@@ -371,7 +426,17 @@ func copyConnectedPacketBatchToConnectedWaitWithPool(session *packetCopySession,
 			dataLens[index] = buffer.Len()
 		}
 		err = destinationConn.WriteConnectedPacketBatch(buffers)
-		if err != nil && !N.IsPacketTooBig(err) {
+		if err != nil {
+			if partialN, delivered, partialErr := settlePacketBatchError(session, dataLens, err); delivered {
+				n += partialN
+				notFirstTime = true
+				if partialErr != nil {
+					return handled, n, partialErr
+				}
+			}
+			if N.IsPacketTooBig(err) {
+				continue
+			}
 			if !notFirstTime {
 				handshakeErr := N.ReportHandshakeFailure(session.originSource, err)
 				if handshakeErr != nil {

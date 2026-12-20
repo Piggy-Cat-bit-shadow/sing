@@ -168,6 +168,8 @@ type syscallPacketBatchWriter struct {
 	pending        []mmsghdr
 	writeErr       syscall.Errno
 	messageTooLong bool
+	batchDelivered []bool
+	batchCursor    int
 }
 
 func createSyscallPacketBatchWriter(writer any) (N.PacketBatchWriter, bool) {
@@ -238,6 +240,8 @@ func (w *syscallPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, desti
 		}
 	}
 	w.pending = msgvec
+	w.batchDelivered = make([]bool, len(buffers))
+	w.batchCursor = 0
 	w.writeErr, w.messageTooLong = 0, false
 	err := w.rawConn.Write(w.writeFunc)
 	if w.writeErr != 0 {
@@ -245,7 +249,7 @@ func (w *syscallPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, desti
 	} else if err == nil && w.messageTooLong {
 		err = os.NewSyscallError("sendmmsg", syscall.EMSGSIZE)
 	}
-	return err
+	return wrapPacketBatchError(err, w.batchDelivered)
 }
 
 func (w *syscallPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buffer) error {
@@ -272,6 +276,8 @@ func (w *syscallPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buff
 		}
 	}
 	w.pending = msgvec
+	w.batchDelivered = make([]bool, len(buffers))
+	w.batchCursor = 0
 	w.writeErr, w.messageTooLong = 0, false
 	err := w.rawConn.Write(w.writeFunc)
 	if w.writeErr != 0 {
@@ -279,7 +285,7 @@ func (w *syscallPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buff
 	} else if err == nil && w.messageTooLong {
 		err = os.NewSyscallError("sendmmsg", syscall.EMSGSIZE)
 	}
-	return err
+	return wrapPacketBatchError(err, w.batchDelivered)
 }
 
 func (w *syscallPacketBatchWriter) write(fd uintptr) (done bool) {
@@ -294,6 +300,7 @@ func (w *syscallPacketBatchWriter) write(fd uintptr) (done bool) {
 		case syscall.EMSGSIZE:
 			w.messageTooLong = true
 			w.pending = w.pending[1:]
+			w.batchCursor++
 			continue
 		default:
 			if errno == syscall.EWOULDBLOCK {
@@ -306,6 +313,10 @@ func (w *syscallPacketBatchWriter) write(fd uintptr) (done bool) {
 			w.writeErr = syscall.EIO
 			return true
 		}
+		for index := 0; index < n && w.batchCursor+index < len(w.batchDelivered); index++ {
+			w.batchDelivered[w.batchCursor+index] = true
+		}
+		w.batchCursor += n
 		w.pending = w.pending[n:]
 	}
 	return true
