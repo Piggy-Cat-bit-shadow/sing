@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing/common"
@@ -57,13 +58,15 @@ type Client struct {
 	serverAddr       M.Socksaddr
 	username         string
 	password         string
-	handshakeTimeout time.Duration
-	preconnect       *preconnectPool}
+	handshakeTimeout atomic.Int64
+	preconnect       *preconnectPool
+}
 
 // warmReplyReadHook is a TEST SEAM, nil in production: it runs after a warm command's reply has been
 // read and before the cancellation callback is stopped, which is the exact interleaving the
 // independent review used to show that a cancelled hand-off could still deliver a closed connection.
 var warmReplyReadHook func()
+
 func NewClient(dialer N.Dialer, serverAddr M.Socksaddr, version Version, username string, password string) *Client {
 	return &Client{
 		version:    version,
@@ -133,7 +136,11 @@ func NewClientFromURL(dialer N.Dialer, rawURL string) (*Client, error) {
 }
 
 func (c *Client) SetHandshakeTimeout(timeout time.Duration) {
-	c.handshakeTimeout = timeout
+	c.handshakeTimeout.Store(int64(timeout))
+}
+
+func (c *Client) getHandshakeTimeout() time.Duration {
+	return time.Duration(c.handshakeTimeout.Load())
 }
 
 func (c *Client) DialContext(ctx context.Context, network string, address M.Socksaddr) (result net.Conn, err error) {
@@ -169,8 +176,8 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 			// the connection is handed off as a tunnel.)
 			warmContext := ctx
 			cancelWarm := context.CancelFunc(func() {})
-			if c.handshakeTimeout > 0 {
-				warmContext, cancelWarm = context.WithTimeout(ctx, c.handshakeTimeout)
+			if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
+				warmContext, cancelWarm = context.WithTimeout(ctx, handshakeTimeout)
 			}
 			stopWarm := context.AfterFunc(warmContext, func() {
 				_ = warm.conn.Close()
@@ -210,9 +217,9 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 	if err != nil {
 		return nil, err
 	}
-	if c.handshakeTimeout > 0 {
+	if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.handshakeTimeout)
+		ctx, cancel = context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 	}
 	if ctx.Done() != nil {
@@ -279,10 +286,28 @@ func (c *Client) ListenPacket(ctx context.Context, destination M.Socksaddr) (net
 	return conn.(*AssociatePacketConn), nil
 }
 
-func (c *Client) BindContext(ctx context.Context, address M.Socksaddr) (net.Conn, error) {
+func (c *Client) BindContext(ctx context.Context, address M.Socksaddr) (result net.Conn, err error) {
 	tcpConn, err := c.dialer.DialContext(ctx, N.NetworkTCP, c.serverAddr)
 	if err != nil {
 		return nil, err
+	}
+	if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+	}
+	if ctx.Done() != nil {
+		handshakeConn := tcpConn
+		stopContext := context.AfterFunc(ctx, func() {
+			_ = handshakeConn.Close()
+		})
+		defer func() {
+			if !stopContext() {
+				common.Close(result)
+				result = nil
+				err = ctx.Err()
+			}
+		}()
 	}
 	switch c.version {
 	case Version4, Version4A:

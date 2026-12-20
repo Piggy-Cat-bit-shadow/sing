@@ -44,7 +44,9 @@ func HandleConnectionEx(
 			if authOk {
 				ctx = auth.ContextWithUser(ctx, username)
 			} else {
-				keepAlive := !(request.ProtoMajor == 1 && request.ProtoMinor == 0) && strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" && request.ContentLength == 0
+				keepAlive := !(request.ProtoMajor == 1 && request.ProtoMinor == 0) &&
+					strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" &&
+					request.ContentLength == 0 && !headerContainsToken(request.Header, "Connection", "close")
 				// Since no one else is using the library, use a fixed realm until rewritten
 				headers := []string{"Proxy-Authenticate", `Basic realm="sing-box", charset="UTF-8"`}
 				if !keepAlive {
@@ -100,7 +102,7 @@ func HandleConnectionEx(
 			}
 			handler.NewConnectionEx(ctx, requestConn, source, destination, onClose)
 			return nil
-		} else if strings.ToLower(request.Header.Get("Connection")) == "upgrade" {
+		} else if headerContainsToken(request.Header, "Connection", "upgrade") {
 			destination := M.ParseSocksaddrHostPortStr(request.URL.Hostname(), request.URL.Port()).Unwrap()
 			if destination.Port == 0 {
 				switch request.URL.Scheme {
@@ -144,7 +146,9 @@ func handleHTTPConnection(
 	conn net.Conn,
 	request *http.Request, source M.Socksaddr,
 ) error {
-	keepAlive := request.ProtoAtLeast(1, 1) && strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive"
+	keepAlive := request.ProtoAtLeast(1, 1) &&
+		strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" &&
+		!headerContainsToken(request.Header, "Connection", "close")
 	request.RequestURI = ""
 
 	removeHopByHopHeaders(request.Header)
@@ -269,17 +273,36 @@ func removeHopByHopHeaders(header http.Header) {
 	header.Del("Proxy-Authorization")
 	header.Del("TE")
 	header.Del("Trailers")
+	header.Del("Trailer")
+	header.Del("Keep-Alive")
 	header.Del("Transfer-Encoding")
 	header.Del("Upgrade")
 
-	connections := header.Get("Connection")
+	connections := header.Values("Connection")
 	header.Del("Connection")
 	if len(connections) == 0 {
 		return
 	}
-	for h := range strings.SplitSeq(connections, ",") {
-		header.Del(strings.TrimSpace(h))
+	for _, connection := range connections {
+		for h := range strings.SplitSeq(connection, ",") {
+			header.Del(strings.TrimSpace(h))
+		}
 	}
+}
+
+// headerContainsToken reports whether any comma-separated value of header contains
+// token, ignoring case and optional whitespace. Connection is a token list (for
+// example "keep-alive, Upgrade"); comparing the raw field value to "upgrade"
+// missed every compliant client that listed another option first.
+func headerContainsToken(header http.Header, name string, token string) bool {
+	for _, value := range header.Values(name) {
+		for part := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func removeExtraHTTPHostPort(req *http.Request) {

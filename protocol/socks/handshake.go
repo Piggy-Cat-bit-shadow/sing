@@ -286,6 +286,10 @@ func HandleConnectionEx(
 				Bind:      M.SocksaddrFromNet(udpConn.LocalAddr()).Unwrap(),
 			})
 			if err != nil {
+				// The associate connection that normally owns udpConn has not
+				// been built yet, so this error path must close the relay socket
+				// itself.
+				_ = udpConn.Close()
 				return E.Cause(err, "socks5: write response")
 			}
 			serverConn := bufio.NewServerPacketConn(udpConn)

@@ -165,4 +165,3 @@ func TestLazyConnUnknownVersionPanics(t *testing.T) {
 	}()
 	_ = lazy.HandshakeSuccess()
 }
-
