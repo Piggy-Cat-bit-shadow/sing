@@ -54,6 +54,9 @@ func (c *Client) DialContext(ctx context.Context, network string, destination M.
 	case N.NetworkUDP:
 		tcpConn, err := c.Dialer.DialContext(ctx, N.NetworkTCP, RequestDestination(c.Version))
 		if err != nil {
+			if tcpConn != nil {
+				_ = tcpConn.Close()
+			}
 			return nil, err
 		}
 		uConn, err := c.DialEarlyConn(tcpConn, true, destination)
@@ -73,6 +76,9 @@ func (c *Client) DialContext(ctx context.Context, network string, destination M.
 func (c *Client) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	tcpConn, err := c.Dialer.DialContext(ctx, N.NetworkTCP, RequestDestination(c.Version))
 	if err != nil {
+		if tcpConn != nil {
+			_ = tcpConn.Close()
+		}
 		return nil, err
 	}
 	uConn, err := c.DialEarlyConn(tcpConn, false, destination)

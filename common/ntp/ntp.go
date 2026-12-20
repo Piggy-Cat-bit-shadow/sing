@@ -13,6 +13,11 @@ import (
 func Exchange(ctx context.Context, dialer N.Dialer, serverAddress M.Socksaddr) (*Response, error) {
 	conn, err := dialer.DialContext(ctx, N.NetworkUDP, serverAddress)
 	if err != nil {
+		if conn != nil {
+			// Same close-on-error ownership rule as the other dial helpers: a
+			// dialer reporting both a conn and an error must not leak the conn.
+			_ = conn.Close()
+		}
 		return nil, err
 	}
 	defer conn.Close()
