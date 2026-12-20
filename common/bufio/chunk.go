@@ -1,6 +1,7 @@
 package bufio
 
 import (
+	"errors"
 	"io"
 
 	"github.com/sagernet/sing/common"
@@ -28,7 +29,11 @@ func (c *ChunkReader) ReadBuffer(buffer *buf.Buffer) error {
 	if c.cache == nil {
 		c.cache = buf.NewSize(c.maxChunkSize)
 	} else if !c.cache.IsEmpty() {
-		return common.Error(buffer.ReadFrom(c.cache))
+		_, err := buffer.ReadFrom(c.cache)
+		if errors.Is(err, io.ErrShortBuffer) {
+			return nil
+		}
+		return err
 	}
 	c.cache.Reset()
 	err := c.upstream.ReadBuffer(c.cache)
@@ -37,7 +42,11 @@ func (c *ChunkReader) ReadBuffer(buffer *buf.Buffer) error {
 		c.cache = nil
 		return err
 	}
-	return common.Error(buffer.ReadFrom(c.cache))
+	_, err = buffer.ReadFrom(c.cache)
+	if errors.Is(err, io.ErrShortBuffer) {
+		return nil
+	}
+	return err
 }
 
 func (c *ChunkReader) Read(p []byte) (n int, err error) {

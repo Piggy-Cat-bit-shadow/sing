@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/debug"
@@ -108,6 +109,9 @@ func (b *Buffer) Write(data []byte) (n int, err error) {
 	}
 	n = copy(b.data[b.end:b.capacity], data)
 	b.end += n
+	if n < len(data) {
+		return n, io.ErrShortBuffer
+	}
 	return
 }
 
@@ -177,7 +181,7 @@ func (b *Buffer) ReadFullFrom(r io.Reader, size int) (n int, err error) {
 func (b *Buffer) ReadFrom(reader io.Reader) (n int64, err error) {
 	for {
 		if b.IsFull() {
-			return 0, io.ErrShortBuffer
+			return n, io.ErrShortBuffer
 		}
 		var readN int
 		readN, err = reader.Read(b.FreeBytes())
@@ -193,7 +197,14 @@ func (b *Buffer) ReadFrom(reader io.Reader) (n int64, err error) {
 }
 
 func (b *Buffer) WriteRune(s rune) (int, error) {
-	return b.Write([]byte{byte(s)})
+	var encoded [utf8.UTFMax]byte
+	encodedLen := utf8.EncodeRune(encoded[:], s)
+	if b.FreeLen() < encodedLen {
+		return 0, io.ErrShortBuffer
+	}
+	copy(b.data[b.end:b.capacity], encoded[:encodedLen])
+	b.end += encodedLen
+	return encodedLen, nil
 }
 
 func (b *Buffer) WriteString(s string) (n int, err error) {
@@ -205,6 +216,9 @@ func (b *Buffer) WriteString(s string) (n int, err error) {
 	}
 	n = copy(b.data[b.end:b.capacity], s)
 	b.end += n
+	if n < len(s) {
+		return n, io.ErrShortBuffer
+	}
 	return
 }
 
@@ -304,8 +318,19 @@ func (b *Buffer) Release() {
 	if b.refs.Load() > 0 {
 		return
 	}
+	// refs 0 means this caller is the one that owns the final release. Claim
+	// that role atomically: two cache users can legitimately drop the last
+	// reference concurrently, and both must not Put the same backing array.
+	// -1 is the terminal state for a released pooled buffer. managed is left
+	// true so that the claim test remains readable without racing a reset.
+	if !b.refs.CompareAndSwap(0, -1) {
+		return
+	}
 	common.Must(Put(b.data))
-	*b = Buffer{}
+	b.data = nil
+	b.start = 0
+	b.end = 0
+	b.capacity = 0
 }
 
 func (b *Buffer) Leak() {
@@ -314,7 +339,9 @@ func (b *Buffer) Leak() {
 			return
 		}
 		refs := b.refs.Load()
-		if refs == 0 {
+		if refs < 0 {
+			return
+		} else if refs == 0 {
 			panic("leaking buffer")
 		} else {
 			panic(F.ToString("leaking buffer with ", refs, " references"))

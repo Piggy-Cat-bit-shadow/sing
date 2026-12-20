@@ -169,6 +169,8 @@ type syscallConnectedPacketBatchWriter struct {
 	writeErr       syscall.Errno
 	writeErrName   string
 	messageTooLong bool
+	batchDelivered []bool
+	batchCursor    int
 }
 
 func createSyscallConnectedPacketBatchWriter(writer any) (N.ConnectedPacketBatchWriter, bool) {
@@ -208,6 +210,8 @@ func (w *syscallConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []
 	}
 	w.pending = msgvec
 	w.maxBatchSize = len(msgvec)
+	w.batchDelivered = make([]bool, len(buffers))
+	w.batchCursor = 0
 	w.writeErr, w.writeErrName, w.messageTooLong = 0, "", false
 	err := w.rawConn.Write(w.writeFunc)
 	if w.writeErr != 0 {
@@ -215,7 +219,7 @@ func (w *syscallConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []
 	} else if err == nil && w.messageTooLong {
 		err = os.NewSyscallError("sendmsg_x", syscall.EMSGSIZE)
 	}
-	return err
+	return wrapPacketBatchError(err, w.batchDelivered)
 }
 
 func (w *syscallConnectedPacketBatchWriter) write(fd uintptr) (done bool) {
@@ -249,6 +253,7 @@ func (w *syscallConnectedPacketBatchWriter) write(fd uintptr) (done bool) {
 		case errno == syscall.EMSGSIZE:
 			w.messageTooLong = true
 			w.pending = w.pending[1:]
+			w.batchCursor++
 			w.maxBatchSize = len(w.pending)
 			continue
 		case errno == syscall.EAGAIN || errno == syscall.EWOULDBLOCK:
@@ -263,6 +268,10 @@ func (w *syscallConnectedPacketBatchWriter) write(fd uintptr) (done bool) {
 			w.writeErrName = syscallName
 			return true
 		}
+		for index := 0; index < n && w.batchCursor+index < len(w.batchDelivered); index++ {
+			w.batchDelivered[w.batchCursor+index] = true
+		}
+		w.batchCursor += n
 		w.pending = w.pending[n:]
 	}
 	return true

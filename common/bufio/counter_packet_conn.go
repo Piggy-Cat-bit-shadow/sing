@@ -93,6 +93,15 @@ func (w *counterPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, desti
 	}
 	err := w.writer.WritePacketBatch(buffers, destinations)
 	if err != nil {
+		if delivered, ok := packetBatchDelivered(err, len(buffers)); ok {
+			for index, success := range delivered {
+				if success && dataLens[index] > 0 {
+					for _, counter := range w.writeCounts {
+						counter(dataLens[index])
+					}
+				}
+			}
+		}
 		return err
 	}
 	for _, dataLen := range dataLens {
@@ -127,6 +136,15 @@ func (w *counterConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []
 	}
 	err := w.writer.WriteConnectedPacketBatch(buffers)
 	if err != nil {
+		if delivered, ok := packetBatchDelivered(err, len(buffers)); ok {
+			for index, success := range delivered {
+				if success && dataLens[index] > 0 {
+					for _, counter := range w.writeCounts {
+						counter(dataLens[index])
+					}
+				}
+			}
+		}
 		return err
 	}
 	for _, dataLen := range dataLens {

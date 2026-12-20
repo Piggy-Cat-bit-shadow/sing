@@ -108,7 +108,7 @@ func read(r Reader, order binary.ByteOrder, data reflect.Value, isArrayMapValue 
 		}
 	case reflect.Array:
 		arrayLen := data.Len()
-		itemSize := data.Type().Elem().Len()
+		itemSize := intItemBaseDataSize(data)
 		if itemSize > 0 {
 			buf := make([]byte, itemSize*arrayLen)
 			_, err := io.ReadFull(r, buf)
@@ -213,38 +213,46 @@ func Write(w io.Writer, order binary.ByteOrder, rawData any) error {
 	var (
 		writer         Writer
 		bufferedWriter *bufio.BufferedWriter
+		bufferedBuffer *buf.Buffer
 	)
 	if bw, ok := w.(Writer); ok {
 		writer = bw
 	} else {
-		bufferedWriter = bufio.NewBufferedWriter(w, buf.NewSize(1024))
+		bufferedBuffer = buf.NewSize(1024)
+		// Fallthrough releases the buffer on success and on a flush error; a
+		// failure inside write() returns before Fallthrough, so the owner of
+		// the synthetic buffer must release it on every exit path.
+		defer bufferedBuffer.Release()
+		bufferedWriter = bufio.NewBufferedWriter(w, bufferedBuffer)
 		writer = bufferedWriter
 	}
+	var err error
 	switch data := rawData.(type) {
 	case []bool:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []int8:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []uint8:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []int16:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []uint16:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []int32:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []uint32:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []int64:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []uint64:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []float32:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
 	case []float64:
-		return writeBase(writer, order, data)
+		err = writeBase(writer, order, data)
+	default:
+		err = write(writer, order, reflect.Indirect(reflect.ValueOf(rawData)), false)
 	}
-	err := write(writer, order, reflect.Indirect(reflect.ValueOf(rawData)), false)
 	if err != nil {
 		return err
 	}
@@ -396,7 +404,7 @@ func intItemBaseDataSize(data reflect.Value) int {
 		reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 		reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
-		return itemType.Len()
+		return int(itemType.Size())
 	default:
 		return -1
 	}

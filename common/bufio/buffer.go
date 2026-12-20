@@ -67,15 +67,13 @@ func (w *BufferedWriter) Fallthrough() error {
 	if w.buffer == nil {
 		return nil
 	}
+	var err error
 	if !w.buffer.IsEmpty() {
-		_, err := w.upstream.Write(w.buffer.Bytes())
-		if err != nil {
-			return err
-		}
+		_, err = w.upstream.Write(w.buffer.Bytes())
 	}
 	w.buffer.Release()
 	w.buffer = nil
-	return nil
+	return err
 }
 
 func (w *BufferedWriter) WriterReplaceable() bool {

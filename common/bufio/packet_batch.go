@@ -1,11 +1,48 @@
 package bufio
 
 import (
+	"errors"
+
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
+
+// packetBatchPartialError carries which packets of a failed batch were
+// delivered. PacketTooBig is normally handled by dropping the offending
+// datagram and continuing, and a fatal write can still happen after some
+// earlier datagrams in the same batch were sent. A bare error cannot tell the
+// copy loop which lengths may be billed, so batch writers that know the answer
+// return this wrapper. Writers that cannot answer conservatively return the
+// bare error (the copy loop then bills none of the batch).
+type packetBatchPartialError struct {
+	err       error
+	delivered []bool
+}
+
+func (e *packetBatchPartialError) Error() string                { return e.err.Error() }
+func (e *packetBatchPartialError) Unwrap() error                { return e.err }
+func (e *packetBatchPartialError) packetBatchDelivered() []bool { return e.delivered }
+
+func wrapPacketBatchError(err error, delivered []bool) error {
+	if err == nil {
+		return nil
+	}
+	return &packetBatchPartialError{err: err, delivered: delivered}
+}
+
+func packetBatchDelivered(err error, count int) ([]bool, bool) {
+	var detailed interface{ packetBatchDelivered() []bool }
+	if !errors.As(err, &detailed) {
+		return nil, false
+	}
+	delivered := detailed.packetBatchDelivered()
+	if len(delivered) != count {
+		return nil, false
+	}
+	return delivered, true
+}
 
 func CreatePacketBatchWriter(writer N.PacketWriter) (N.PacketBatchWriter, bool) {
 	if batchCreator, isBatchCreator := writer.(N.PacketBatchWriteCreator); isBatchCreator {
@@ -70,6 +107,7 @@ type fallbackPacketBatchWriter struct {
 
 func (w *fallbackPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
 	var messageTooLongErr error
+	delivered := make([]bool, len(buffers))
 	for index, buffer := range buffers {
 		err := w.writer.WritePacket(buffer, destinations[index])
 		if err != nil {
@@ -79,10 +117,11 @@ func (w *fallbackPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, dest
 				continue
 			}
 			buf.ReleaseMulti(buffers[index+1:])
-			return err
+			return wrapPacketBatchError(err, delivered)
 		}
+		delivered[index] = true
 	}
-	return messageTooLongErr
+	return wrapPacketBatchError(messageTooLongErr, delivered)
 }
 
 type fallbackConnectedPacketBatchWriter struct {
@@ -91,6 +130,7 @@ type fallbackConnectedPacketBatchWriter struct {
 
 func (w *fallbackConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buffer) error {
 	var messageTooLongErr error
+	delivered := make([]bool, len(buffers))
 	for index, buffer := range buffers {
 		err := w.writer.WritePacket(buffer, M.Socksaddr{})
 		if err != nil {
@@ -100,8 +140,9 @@ func (w *fallbackConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers [
 				continue
 			}
 			buf.ReleaseMulti(buffers[index+1:])
-			return err
+			return wrapPacketBatchError(err, delivered)
 		}
+		delivered[index] = true
 	}
-	return messageTooLongErr
+	return wrapPacketBatchError(messageTooLongErr, delivered)
 }
