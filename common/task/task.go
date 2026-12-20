@@ -63,6 +63,17 @@ func (g *Group) Run(ctx context.Context) error {
 	var returnError error
 	taskCount := len(g.tasks)
 
+	// No task goroutine exists to reach zero and finish the group: complete an empty
+	// group directly instead of waiting forever for a completion that cannot arrive.
+	// Checked before launching any goroutine so taskCount is not read concurrently
+	// with the workers' locked updates.
+	if taskCount == 0 {
+		if g.cleanup != nil {
+			g.cleanup()
+		}
+		return nil
+	}
+
 	for _, task := range g.tasks {
 		currentTask := task
 		go func() {
