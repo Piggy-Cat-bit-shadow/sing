@@ -29,6 +29,10 @@ func (c *Conn) WaitReadPacket() (buffer *buf.Buffer, destination M.Socksaddr, er
 		return
 	}
 	buffer = c.readWaitOptions.NewPacketBuffer()
+	if int(length) > buffer.FreeLen() {
+		buffer.Release()
+		return nil, M.Socksaddr{}, c.discardPacketAfterShortBuffer(length)
+	}
 	_, err = buffer.ReadFullFrom(c.Conn, int(length))
 	if err != nil {
 		buffer.Release()
