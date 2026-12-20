@@ -77,17 +77,23 @@ func Write(writer io.Writer, data []byte) (n int, err error) {
 func WriteBuffer(writer N.ExtendedWriter, buffer *buf.Buffer) (n int, err error) {
 	frontHeadroom := N.CalculateFrontHeadroom(writer)
 	rearHeadroom := N.CalculateRearHeadroom(writer)
+	replaced := false
 	if frontHeadroom > buffer.Start() || rearHeadroom > buffer.FreeLen() {
 		newBuffer := buf.NewSize(buffer.Len() + frontHeadroom + rearHeadroom)
 		newBuffer.Resize(frontHeadroom, 0)
 		common.Must1(newBuffer.Write(buffer.Bytes()))
 		buffer.Release()
 		buffer = newBuffer
+		replaced = true
 	}
 	dataLen := buffer.Len()
 	err = writer.WriteBuffer(buffer)
 	if err == nil {
 		n = dataLen
+	} else if replaced {
+		// The writer either already released it (Release is then a no-op) or left
+		// it with this helper; the caller never saw the replacement buffer.
+		buffer.Release()
 	}
 	return
 }
@@ -103,17 +109,21 @@ func WritePacket(writer N.NetPacketWriter, data []byte, addr net.Addr) (n int, e
 func WritePacketBuffer(writer N.PacketWriter, buffer *buf.Buffer, destination M.Socksaddr) (n int, err error) {
 	frontHeadroom := N.CalculateFrontHeadroom(writer)
 	rearHeadroom := N.CalculateRearHeadroom(writer)
+	replaced := false
 	if frontHeadroom > buffer.Start() || rearHeadroom > buffer.FreeLen() {
 		newBuffer := buf.NewSize(buffer.Len() + frontHeadroom + rearHeadroom)
 		newBuffer.Resize(frontHeadroom, 0)
 		common.Must1(newBuffer.Write(buffer.Bytes()))
 		buffer.Release()
 		buffer = newBuffer
+		replaced = true
 	}
 	dataLen := buffer.Len()
 	err = writer.WritePacket(buffer, destination)
 	if err == nil {
 		n = dataLen
+	} else if replaced {
+		buffer.Release()
 	}
 	return
 }

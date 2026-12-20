@@ -85,6 +85,13 @@ func (c *FallbackPacketWriter) WriteTo(p []byte, addr net.Addr) (n int, err erro
 		buffer.Resize(c.frontHeadroom, 0)
 		common.Must1(buffer.Write(p))
 		err = c.PacketWriter.WritePacket(buffer, M.SocksaddrFromNet(addr))
+		if err != nil {
+			// WritePacket may return without taking ownership (or may already have
+			// released it, in which case Release is a no-op). Either way the
+			// framing buffer allocated by this adapter must not be dropped.
+			buffer.Release()
+			return
+		}
 	} else {
 		err = c.PacketWriter.WritePacket(buf.As(p), M.SocksaddrFromNet(addr))
 	}
