@@ -88,8 +88,16 @@ func (c *LruCache[K, V]) Exist(key K) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	_, ok := c.cache[key]
-	return ok
+	le, ok := c.cache[key]
+	if !ok {
+		return false
+	}
+	if c.maxAge > 0 && le.Value.expires <= time.Now().Unix() {
+		c.deleteElement(le)
+		c.maybeDeleteOldest()
+		return false
+	}
+	return true
 }
 
 func (c *LruCache[K, V]) Store(key K, value V) {
@@ -122,7 +130,18 @@ func (c *LruCache[K, V]) CloneTo(n *LruCache[K, V]) {
 
 	for e := c.lru.Front(); e != nil; e = e.Next() {
 		elm := e.Value
-		n.cache[elm.key] = n.lru.PushBack(elm)
+		// Each cache owns its entries. Sharing the *entry pointer made Store on
+		// either cache rewrite the other cache's value and expiry (under a
+		// different mutex, so also a data race). Copy the entry value itself.
+		copied := *elm
+		n.cache[copied.key] = n.lru.PushBack(&copied)
+	}
+	// The clone has its own maxSize/maxAge. A source larger than the target's
+	// bound must not leave the clone permanently over capacity.
+	if n.maxSize > 0 {
+		for n.lru.Len() > n.maxSize {
+			n.deleteElement(n.lru.Front())
+		}
 	}
 }
 
@@ -179,7 +198,7 @@ func (c *LruCache[K, V]) maybeDeleteOldest() {
 	}
 
 	if c.maxSize > 0 {
-		if n := c.lru.Len(); n > c.maxSize {
+		for n := c.lru.Len(); n > c.maxSize; n = c.lru.Len() {
 			c.deleteElement(c.lru.Front())
 		}
 	}
