@@ -113,6 +113,10 @@ func HandleConnectionEx(
 				}
 			}
 			serverConn, clientConn := pipe.Pipe()
+			// Own both pipe ends on every early-return path below (write-error and
+			// buffered-copy error). CopyConn closes them on the normal path too and
+			// pipe.Close is idempotent.
+			defer common.Close(serverConn, clientConn)
 			go func() {
 				handler.NewConnectionEx(ctx, clientConn, source, destination, func(it error) {
 					if it != nil {
