@@ -96,6 +96,16 @@ type SocketOwner struct {
 	ServiceName string
 }
 
+// addrPortWithoutZone drops a local IPv6 scope before a kernel table lookup.
+// Kernel rows carry no zone, so a zone-qualified AddrPort preserved from
+// net.Addr (metadata.AddrPortFromNet) never compares equal to them.
+func addrPortWithoutZone(addrPort netip.AddrPort) netip.AddrPort {
+	if !addrPort.IsValid() || addrPort.Addr().Zone() == "" {
+		return addrPort
+	}
+	return netip.AddrPortFrom(addrPort.Addr().WithZone(""), addrPort.Port())
+}
+
 func FindPid(network string, source netip.AddrPort, destination netip.AddrPort) (uint32, error) {
 	owner, err := FindSocketOwner(network, source, destination)
 	if err != nil {
@@ -105,6 +115,8 @@ func FindPid(network string, source netip.AddrPort, destination netip.AddrPort) 
 }
 
 func FindSocketOwner(network string, source netip.AddrPort, destination netip.AddrPort) (SocketOwner, error) {
+	source = addrPortWithoutZone(source)
+	destination = addrPortWithoutZone(destination)
 	if N.NetworkName(network) == N.NetworkTCP && destination.IsValid() {
 		owner, found := findTCPSocketOwnerKeyed(source, destination)
 		if found {
@@ -255,8 +267,8 @@ func WriteAndWaitAck(ctx context.Context, conn net.Conn, payload []byte) error {
 }
 
 func writeAndWaitAckEStats(ctx context.Context, conn net.Conn, payload []byte) error {
-	source := M.AddrPortFromNet(conn.LocalAddr())
-	destination := M.AddrPortFromNet(conn.RemoteAddr())
+	source := addrPortWithoutZone(M.AddrPortFromNet(conn.LocalAddr()))
+	destination := addrPortWithoutZone(M.AddrPortFromNet(conn.RemoteAddr()))
 	if source.Addr().Is4() {
 		tcpTable, err := GetTcpTable()
 		if err != nil {

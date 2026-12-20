@@ -18,7 +18,14 @@ func DialSerial(ctx context.Context, dialer Dialer, network string, destination 
 		return nil, E.New("network: no destination addresses")
 	}
 	if parallelDialer, isParallel := dialer.(ParallelDialer); isParallel {
-		return parallelDialer.DialParallel(ctx, network, destination, destinationAddresses)
+		conn, err := parallelDialer.DialParallel(ctx, network, destination, destinationAddresses)
+		if err != nil && conn != nil {
+			// Delegate results follow the same close-on-error ownership rule as
+			// attempts made directly by this package.
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, err
 	}
 	var conn net.Conn
 	var err error
@@ -26,6 +33,11 @@ func DialSerial(ctx context.Context, dialer Dialer, network string, destination 
 	for _, address := range destinationAddresses {
 		conn, err = dialer.DialContext(ctx, network, M.SocksaddrFrom(address, destination.Port))
 		if err != nil {
+			if conn != nil {
+				// Defensive: a dialer that reports both a connection and an error
+				// does not get to leak that connection through the failed attempt.
+				_ = conn.Close()
+			}
 			connErrors = append(connErrors, err)
 			continue
 		}
@@ -44,6 +56,9 @@ func ListenSerial(ctx context.Context, dialer Dialer, destination M.Socksaddr, d
 	for _, address := range destinationAddresses {
 		conn, err = dialer.ListenPacket(ctx, M.SocksaddrFrom(address, destination.Port))
 		if err != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
 			connErrors = append(connErrors, err)
 			continue
 		}
@@ -61,7 +76,14 @@ func DialParallel(ctx context.Context, dialer Dialer, network string, destinatio
 		return nil, E.New("network: no destination address")
 	}
 	if len(destinationAddresses) == 1 {
-		return dialer.DialContext(ctx, network, M.SocksaddrFrom(destinationAddresses[0], destination.Port))
+		conn, err := dialer.DialContext(ctx, network, M.SocksaddrFrom(destinationAddresses[0], destination.Port))
+		if err != nil && conn != nil {
+			// The fast path must apply the same close-on-error rule as the
+			// multi-address attempt loop below.
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, err
 	}
 	if fallbackDelay == 0 {
 		fallbackDelay = DefaultFallbackDelay
@@ -135,6 +157,11 @@ func DialParallel(ctx context.Context, dialer Dialer, network string, destinatio
 			running--
 			if result.error == nil {
 				return result.Conn, nil
+			}
+			if result.Conn != nil {
+				// Same defensive ownership rule as the serial paths: a failed
+				// attempt's connection must not be dropped while still open.
+				_ = result.Conn.Close()
 			}
 			connErrors = append(connErrors, result.error)
 			if started < len(addresses) {

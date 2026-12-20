@@ -47,6 +47,10 @@ func (c *ServerConn) loopInput() {
 	if c.version == Version {
 		request, err := ReadRequest(c.inputReader)
 		if err != nil {
+			// A malformed preamble ends the session just like an error inside the
+			// frame loop below: close both pipes and the packet connection so the
+			// peer's read/write unblock instead of hanging on a dead goroutine.
+			c.Close()
 			return
 		}
 		c.isConnect = request.IsConnect
@@ -65,12 +69,17 @@ func (c *ServerConn) loopInput() {
 				break
 			}
 		}
+		skipDestination := false
 		if destination.IsDomain() {
 			addr, err := net.ResolveUDPAddr("udp", destination.String())
 			if err != nil {
-				continue
+				// The address comes before the length and payload on the wire, so the
+				// rest of this datagram must still be consumed to keep the stream
+				// aligned for the next destination.
+				skipDestination = true
+			} else {
+				destination = M.SocksaddrFromNet(addr)
 			}
-			destination = M.SocksaddrFromNet(addr)
 		}
 		var length uint16
 		err = binary.Read(c.inputReader, binary.BigEndian, &length)
@@ -81,6 +90,9 @@ func (c *ServerConn) loopInput() {
 		_, err = buffer.ReadFullFrom(c.inputReader, int(length))
 		if err != nil {
 			break
+		}
+		if skipDestination {
+			continue
 		}
 		_, err = c.WriteTo(buffer.Bytes(), destination.UDPAddr())
 		if err != nil {

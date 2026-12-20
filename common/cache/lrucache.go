@@ -119,8 +119,16 @@ func (c *LruCache[K, V]) Store(key K, value V) {
 }
 
 func (c *LruCache[K, V]) CloneTo(n *LruCache[K, V]) {
+	// Snapshot the source under its own lock and lock the target only afterwards.
+	// Holding both locks in source->target order made two concurrent clones in
+	// opposite directions deadlock (AB-BA) and made CloneTo(self) deadlock on its
+	// own non-reentrant mutex. Each copied entry is owned by the clone alone.
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	entries := make([]entry[K, V], 0, c.lru.Len())
+	for e := c.lru.Front(); e != nil; e = e.Next() {
+		entries = append(entries, *e.Value)
+	}
+	c.mu.Unlock()
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -128,12 +136,8 @@ func (c *LruCache[K, V]) CloneTo(n *LruCache[K, V]) {
 	n.lru = list.List[*entry[K, V]]{}
 	n.cache = make(map[K]*list.Element[*entry[K, V]])
 
-	for e := c.lru.Front(); e != nil; e = e.Next() {
-		elm := e.Value
-		// Each cache owns its entries. Sharing the *entry pointer made Store on
-		// either cache rewrite the other cache's value and expiry (under a
-		// different mutex, so also a data race). Copy the entry value itself.
-		copied := *elm
+	for i := range entries {
+		copied := entries[i]
 		n.cache[copied.key] = n.lru.PushBack(&copied)
 	}
 	// The clone has its own maxSize/maxAge. A source larger than the target's

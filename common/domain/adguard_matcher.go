@@ -169,19 +169,30 @@ func (m *AdGuardMatcher) Dump() (ruleLines []string) {
 			hasStart bool
 			hasEnd   bool
 		)
-		switch key[0] {
-		case prefixLabel:
-			key = key[1:]
-		case rootLabel:
-			key = key[1:]
-			isSuffix = true
-		default:
+		if key == "" {
+			// A rule made only of the start and end anchors (|^) carries no label
+			// markers after construction.
 			hasStart = true
-		}
-		if key[len(key)-1] == suffixLabel {
-			key = key[:len(key)-1]
-		} else {
 			hasEnd = true
+		} else {
+			switch key[0] {
+			case prefixLabel:
+				key = key[1:]
+			case rootLabel:
+				key = key[1:]
+				isSuffix = true
+			default:
+				hasStart = true
+			}
+			if key == "" {
+				// Anchor-only markers such as ||^ or ^ lost their trailing suffix
+				// marker when hasEnd was recorded at construction time.
+				hasEnd = true
+			} else if key[len(key)-1] == suffixLabel {
+				key = key[:len(key)-1]
+			} else {
+				hasEnd = true
+			}
 		}
 		if isSuffix {
 			key = "||" + key

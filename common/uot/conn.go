@@ -3,6 +3,7 @@ package uot
 import (
 	"encoding/binary"
 	"io"
+	"math"
 	"net"
 	"sync"
 
@@ -68,7 +69,7 @@ func (c *Conn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 		return
 	}
 	if len(p) < int(length) {
-		err = E.Cause(io.ErrShortBuffer, "UoT read")
+		err = c.discardPacketAfterShortBuffer(length)
 		return
 	}
 	n, err = io.ReadFull(c.Conn, p[:length])
@@ -76,6 +77,18 @@ func (c *Conn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 		addr = destination.NetAddr()
 	}
 	return
+}
+
+// discardPacketAfterShortBuffer consumes the rest of a length-prefixed datagram
+// whose payload did not fit the caller's buffer, then reports io.ErrShortBuffer.
+// UoT is a byte stream without rewind: leaving the payload unread makes the next
+// address/length parse start in the middle of this datagram, losing every
+// following packet.
+func (c *Conn) discardPacketAfterShortBuffer(length uint16) error {
+	if _, err := io.CopyN(io.Discard, c.Conn, int64(length)); err != nil {
+		return E.Cause(err, "UoT read")
+	}
+	return E.Cause(io.ErrShortBuffer, "UoT read")
 }
 
 func (c *Conn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
@@ -104,6 +117,9 @@ func (c *Conn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err erro
 	err = binary.Read(c.Conn, binary.BigEndian, &length)
 	if err != nil {
 		return
+	}
+	if int(length) > buffer.FreeLen() {
+		return M.Socksaddr{}, c.discardPacketAfterShortBuffer(length)
 	}
 	_, err = buffer.ReadFullFrom(c.Conn, int(length))
 	if err != nil {
@@ -158,6 +174,12 @@ func (c *Conn) headerLen(destination M.Socksaddr) int {
 
 func (c *Conn) encodePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	payloadLen := buffer.Len()
+	if payloadLen > math.MaxUint16 {
+		// The on-wire length is 16 bits. Silently truncating it used to write a
+		// malformed frame (often with length zero) and report success, leaving the
+		// peer unable to find the next datagram boundary.
+		return E.New("UoT payload too large: ", payloadLen)
+	}
 	header := buf.With(buffer.ExtendHeader(c.headerLen(destination)))
 	if !c.isConnect {
 		err := AddrParser.WriteAddrPort(header, destination)

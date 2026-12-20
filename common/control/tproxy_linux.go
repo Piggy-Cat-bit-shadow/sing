@@ -47,8 +47,14 @@ func GetOriginalDestinationFromOOB(oob []byte) (netip.AddrPort, error) {
 	}
 	for _, message := range controlMessages {
 		if message.Header.Level == unix.SOL_IP && message.Header.Type == unix.IP_RECVORIGDSTADDR {
+			if len(message.Data) < 8 {
+				return netip.AddrPort{}, E.New("invalid original destination control message length: ", len(message.Data))
+			}
 			return netip.AddrPortFrom(M.AddrFromIP(message.Data[4:8]), binary.BigEndian.Uint16(message.Data[2:4])), nil
 		} else if message.Header.Level == unix.SOL_IPV6 && message.Header.Type == unix.IPV6_RECVORIGDSTADDR {
+			if len(message.Data) < 24 {
+				return netip.AddrPort{}, E.New("invalid original destination control message length: ", len(message.Data))
+			}
 			return netip.AddrPortFrom(M.AddrFromIP(message.Data[8:24]), binary.BigEndian.Uint16(message.Data[2:4])), nil
 		}
 	}

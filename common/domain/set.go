@@ -94,6 +94,17 @@ func countLabelBitmap(labelBitmap []uint64) (onesCount int, zerosCount int) {
 }
 
 func newSuccinctSet(keys []string) *succinctSet {
+	if len(keys) == 0 {
+		// An empty key set is just the root terminator: no labels and no leaves. It is
+		// a valid serialized set that matches nothing, and it keeps Match/Dump from
+		// indexing into empty arrays.
+		ss := &succinctSet{
+			leaves:      []uint64{0},
+			labelBitmap: []uint64{1},
+		}
+		ss.init()
+		return ss
+	}
 	ss := &succinctSet{}
 	lIdx := 0
 	type qElt struct{ s, e, col int }
