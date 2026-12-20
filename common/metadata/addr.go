@@ -187,19 +187,29 @@ func PrefixFromNet(netAddr net.Addr) netip.Prefix {
 func AddrPortFromNet(netAddr net.Addr) netip.AddrPort {
 	var ip net.IP
 	var port uint16
+	var zone string
 	switch addr := netAddr.(type) {
 	case Socksaddr:
 		return addr.AddrPort()
 	case *net.TCPAddr:
 		ip = addr.IP
 		port = uint16(addr.Port)
+		zone = addr.Zone
 	case *net.UDPAddr:
 		ip = addr.IP
 		port = uint16(addr.Port)
+		zone = addr.Zone
 	case *net.IPAddr:
 		ip = addr.IP
+		zone = addr.Zone
 	}
-	return netip.AddrPortFrom(AddrFromIP(ip), port)
+	addr := AddrFromIP(ip)
+	if zone != "" && addr.IsValid() && addr.Is6() && !addr.Is4In6() {
+		// The scope is part of a link-local IPv6 destination. Dropping it here made
+		// SocksaddrFromNet lose the interface the net.Addr referred to.
+		addr = addr.WithZone(zone)
+	}
+	return netip.AddrPortFrom(addr, port)
 }
 
 func AddrFromIP(ip net.IP) netip.Addr {
