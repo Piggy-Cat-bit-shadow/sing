@@ -18,7 +18,14 @@ func DialSerial(ctx context.Context, dialer Dialer, network string, destination 
 		return nil, E.New("network: no destination addresses")
 	}
 	if parallelDialer, isParallel := dialer.(ParallelDialer); isParallel {
-		return parallelDialer.DialParallel(ctx, network, destination, destinationAddresses)
+		conn, err := parallelDialer.DialParallel(ctx, network, destination, destinationAddresses)
+		if err != nil && conn != nil {
+			// Delegate results follow the same close-on-error ownership rule as
+			// attempts made directly by this package.
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, err
 	}
 	var conn net.Conn
 	var err error
@@ -69,7 +76,14 @@ func DialParallel(ctx context.Context, dialer Dialer, network string, destinatio
 		return nil, E.New("network: no destination address")
 	}
 	if len(destinationAddresses) == 1 {
-		return dialer.DialContext(ctx, network, M.SocksaddrFrom(destinationAddresses[0], destination.Port))
+		conn, err := dialer.DialContext(ctx, network, M.SocksaddrFrom(destinationAddresses[0], destination.Port))
+		if err != nil && conn != nil {
+			// The fast path must apply the same close-on-error rule as the
+			// multi-address attempt loop below.
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, err
 	}
 	if fallbackDelay == 0 {
 		fallbackDelay = DefaultFallbackDelay
