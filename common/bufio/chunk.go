@@ -23,17 +23,26 @@ func NewChunkReader(upstream io.Reader, maxChunkSize int) *ChunkReader {
 }
 
 func (c *ChunkReader) ReadBuffer(buffer *buf.Buffer) error {
-	if buffer.FreeLen() >= c.maxChunkSize {
-		return c.upstream.ReadBuffer(buffer)
+	if buffer.FreeLen() == 0 {
+		// A full destination cannot accept any bytes. Reading upstream into the
+		// cache and swallowing ErrShortBuffer would report success with zero
+		// progress; report the short buffer without consuming upstream/cache.
+		return io.ErrShortBuffer
 	}
-	if c.cache == nil {
-		c.cache = buf.NewSize(c.maxChunkSize)
-	} else if !c.cache.IsEmpty() {
+	if c.cache != nil && !c.cache.IsEmpty() {
+		// Buffered bytes come first even when the destination could take a whole
+		// new chunk: the fast path below would otherwise skip and lose them.
 		_, err := buffer.ReadFrom(c.cache)
 		if errors.Is(err, io.ErrShortBuffer) {
 			return nil
 		}
 		return err
+	}
+	if buffer.FreeLen() >= c.maxChunkSize {
+		return c.upstream.ReadBuffer(buffer)
+	}
+	if c.cache == nil {
+		c.cache = buf.NewSize(c.maxChunkSize)
 	}
 	c.cache.Reset()
 	err := c.upstream.ReadBuffer(c.cache)
