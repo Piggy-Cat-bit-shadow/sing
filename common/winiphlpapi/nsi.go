@@ -51,6 +51,8 @@ type nsiTCPConnectionStatic struct {
 }
 
 func nsiGetTCPConnection(source netip.AddrPort, destination netip.AddrPort) (*nsiTCPConnectionStatic, error) {
+	source = addrPortWithoutZone(source)
+	destination = addrPortWithoutZone(destination)
 	var key [2 * sockaddrInetSize]byte
 	writeSockaddrInet(key[:sockaddrInetSize], source)
 	writeSockaddrInet(key[sockaddrInetSize:], destination)
