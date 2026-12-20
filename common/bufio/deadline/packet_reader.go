@@ -84,6 +84,12 @@ func (r *packetReader) pipeReadFrom(pLen int) {
 }
 
 func (r *packetReader) pipeReturnFrom(result *packetReadResult, p []byte) (n int, addr net.Addr, err error) {
+	if len(p) < result.buffer.Len() {
+		// Same datagram-boundary rule as pipeReturnFromBuffer: never hand the
+		// remainder of one datagram to the next ReadFrom as another packet.
+		r.result <- result
+		return 0, nil, io.ErrShortBuffer
+	}
 	n = copy(p, result.buffer.Bytes())
 	if result.destination.IsValid() {
 		if result.destination.IsDomain() {
@@ -96,11 +102,6 @@ func (r *packetReader) pipeReturnFrom(result *packetReadResult, p []byte) (n int
 	if result.buffer.IsEmpty() {
 		result.buffer.Release()
 		err = result.err
-	} else if result.err == nil {
-		// A successful datagram that did not fit p: net.PacketConn discards the
-		// excess. Re-enqueuing the tail would make the next ReadFrom return it as
-		// a second packet with the same destination.
-		result.buffer.Release()
 	} else {
 		r.result <- result
 	}
@@ -130,10 +131,11 @@ func (r *packetReader) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, 
 }
 
 func (r *packetReader) pipeReturnFromBuffer(result *packetReadResult, buffer *buf.Buffer) (M.Socksaddr, error) {
-	if result.err == nil && buffer.FreeLen() < result.buffer.Len() {
-		// The datagram does not fit the destination buffer. Drop it whole and
-		// report the short buffer; never replay its tail as a separate packet.
-		result.buffer.Release()
+	if buffer.FreeLen() < result.buffer.Len() {
+		// A datagram is one packet. Keep it intact in the result channel for a
+		// later larger buffer instead of writing a prefix and returning the
+		// remainder as another packet on the next ReadPacket call.
+		r.result <- result
 		return result.destination, io.ErrShortBuffer
 	}
 	n, _ := buffer.Write(result.buffer.Bytes())
