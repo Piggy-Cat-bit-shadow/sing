@@ -279,10 +279,28 @@ func (c *Client) ListenPacket(ctx context.Context, destination M.Socksaddr) (net
 	return conn.(*AssociatePacketConn), nil
 }
 
-func (c *Client) BindContext(ctx context.Context, address M.Socksaddr) (net.Conn, error) {
+func (c *Client) BindContext(ctx context.Context, address M.Socksaddr) (result net.Conn, err error) {
 	tcpConn, err := c.dialer.DialContext(ctx, N.NetworkTCP, c.serverAddr)
 	if err != nil {
 		return nil, err
+	}
+	if c.handshakeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.handshakeTimeout)
+		defer cancel()
+	}
+	if ctx.Done() != nil {
+		handshakeConn := tcpConn
+		stopContext := context.AfterFunc(ctx, func() {
+			_ = handshakeConn.Close()
+		})
+		defer func() {
+			if !stopContext() {
+				common.Close(result)
+				result = nil
+				err = ctx.Err()
+			}
+		}()
 	}
 	switch c.version {
 	case Version4, Version4A:
