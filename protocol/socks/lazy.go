@@ -282,3 +282,37 @@ func (c *LazyAssociatePacketConn) WriterReplaceable() bool {
 func (c *LazyAssociatePacketConn) Upstream() any {
 	return &c.AssociatePacketConn
 }
+
+// CreateReadWaiter must resolve the deferred SOCKS5 reply before the first packet
+// is read, just like ReadFrom/ReadPacket/Read/WaitReadPackets do. Without this
+// override the embedded AssociatePacketConn's waiter was promoted, so a caller
+// taking the read-waiter path consumed a datagram without ever sending the reply
+// the proxy waits for before relaying traffic.
+func (c *LazyAssociatePacketConn) CreateReadWaiter() (N.PacketReadWaiter, bool) {
+	reader, created := c.AssociatePacketConn.CreateReadWaiter()
+	if !created {
+		return nil, false
+	}
+	return &lazyAssociatePacketReadWaiter{conn: c, reader: reader}, true
+}
+
+type lazyAssociatePacketReadWaiter struct {
+	conn   *LazyAssociatePacketConn
+	reader N.PacketReadWaiter
+}
+
+func (w *lazyAssociatePacketReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) bool {
+	return w.reader.InitializeReadWaiter(options)
+}
+
+func (w *lazyAssociatePacketReadWaiter) WaitReadPacket() (buffer *buf.Buffer, destination M.Socksaddr, err error) {
+	err = w.conn.HandshakeSuccess()
+	if err != nil {
+		return nil, M.Socksaddr{}, err
+	}
+	return w.reader.WaitReadPacket()
+}
+
+func (w *lazyAssociatePacketReadWaiter) Upstream() any { return w.reader }
+
+var _ N.PacketReadWaiter = (*lazyAssociatePacketReadWaiter)(nil)
