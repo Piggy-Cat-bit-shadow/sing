@@ -45,19 +45,25 @@ func (w *syscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (nee
 			return false
 		}
 		buffer := w.options.NewBuffer()
+		freeBytes := buffer.FreeBytes()
 		var readN int32
-		readN, w.readErr = recv(windows.Handle(fd), buffer.FreeBytes(), 0)
-		if readN > 0 {
+		readN, w.readErr = recv(windows.Handle(fd), freeBytes, 0)
+		delivered := false
+		if readN > 0 ||
+			(readN == 0 && w.readErr == nil && len(freeBytes) > 0 && isEmptyDatagram(fd)) {
+			// On a datagram socket a successful recv of zero bytes is a delivered
+			// empty datagram, not end-of-file. Keep and return the empty buffer.
 			buffer.Truncate(int(readN))
 			w.options.PostReturn(buffer)
 			w.buffer = buffer
+			delivered = true
 		} else {
 			buffer.Release()
 		}
 		if w.readErr == windows.WSAEWOULDBLOCK {
 			return false
 		}
-		if readN == 0 && w.readErr == nil {
+		if readN == 0 && w.readErr == nil && !delivered {
 			w.readErr = io.EOF
 		}
 		w.hasData = false
@@ -125,13 +131,18 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 			w.releaseBuffers()
 			return false
 		}
+		hasCapacity := false
 		for i := range w.buffers {
 			buffer := w.buffers[i]
 			if buffer == nil {
 				buffer = w.options.NewBuffer()
 				w.buffers[i] = buffer
 			}
-			w.iovecList[i] = buffer.Iovec(buffer.FreeLen())
+			freeLen := buffer.FreeLen()
+			if freeLen > 0 {
+				hasCapacity = true
+			}
+			w.iovecList[i] = buffer.Iovec(freeLen)
 		}
 		var (
 			readN uint32
@@ -153,6 +164,14 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 					break
 				}
 			}
+		} else if readN == 0 && w.readErr == nil && hasCapacity && isEmptyDatagram(fd) {
+			// A zero-length datagram is one delivered packet. Release the unused
+			// batch slots and hand back exactly one empty buffer.
+			w.releaseBuffers()
+			buffer := w.options.NewBuffer()
+			w.options.PostReturn(buffer)
+			w.buffers[0] = buffer
+			w.readBuffers = 1
 		} else {
 			// WSAEWOULDBLOCK, EOF or a read error: no buffer is handed to the caller, so
 			// none may stay referenced by the waiter.
@@ -161,7 +180,7 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 		if w.readErr == windows.WSAEWOULDBLOCK {
 			return false
 		}
-		if readN == 0 && w.readErr == nil {
+		if readN == 0 && w.readErr == nil && w.readBuffers == 0 {
 			w.readErr = io.EOF
 		}
 		w.hasData = false
@@ -283,4 +302,13 @@ func (w *syscallPacketReadWaiter) WaitReadPacket() (buffer *buf.Buffer, destinat
 	w.buffer = nil
 	destination = w.readFrom
 	return
+}
+
+// isEmptyDatagram reports whether fd is a datagram socket. On Windows a
+// successful recv returning zero bytes on such a socket is a delivered
+// zero-length datagram; a zero-byte read on a stream socket is EOF.
+func isEmptyDatagram(fd uintptr) bool {
+	const windowsSOType = 0x1008 // Winsock SO_TYPE; x/sys/windows does not export it.
+	socketType, err := windows.GetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, windowsSOType)
+	return err == nil && socketType == windows.SOCK_DGRAM
 }

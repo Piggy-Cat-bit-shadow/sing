@@ -42,17 +42,18 @@ func (w *syscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (nee
 	w.options = options
 	w.readFunc = func(fd uintptr) (done bool) {
 		buffer := w.options.NewBuffer()
+		freeBytes := buffer.FreeBytes()
 		var readN int
-		for {
-			readN, w.readErr = unix.Read(int(fd), buffer.FreeBytes())
-			if readN != 0 || w.readErr != nil || !isEmptyDatagram(fd) {
-				break
-			}
-		}
-		if readN > 0 {
+		readN, w.readErr = unix.Read(int(fd), freeBytes)
+		delivered := false
+		if readN > 0 ||
+			(readN == 0 && w.readErr == nil && len(freeBytes) > 0 && isEmptyDatagram(fd)) {
+			// A zero-byte read on a datagram socket is a delivered empty datagram,
+			// not EOF. Keep and return the empty buffer.
 			buffer.Truncate(readN)
 			w.options.PostReturn(buffer)
 			w.buffer = buffer
+			delivered = true
 		} else {
 			buffer.Release()
 		}
@@ -60,7 +61,7 @@ func (w *syscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (nee
 		if w.readErr == unix.EAGAIN {
 			return false
 		}
-		if readN == 0 && w.readErr == nil {
+		if readN == 0 && w.readErr == nil && !delivered {
 			w.readErr = io.EOF
 		}
 		return true
@@ -114,25 +115,25 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 	w.buffers = make([]*buf.Buffer, options.BatchSize)
 	w.iovecList = make([]unix.Iovec, options.BatchSize)
 	w.readFunc = func(fd uintptr) (done bool) {
+		hasCapacity := false
 		for i := range w.buffers {
 			buffer := w.buffers[i]
 			if buffer == nil {
 				buffer = w.options.NewBuffer()
 				w.buffers[i] = buffer
 			}
-			w.iovecList[i] = buffer.Iovec(buffer.FreeLen())
+			freeLen := buffer.FreeLen()
+			if freeLen > 0 {
+				hasCapacity = true
+			}
+			w.iovecList[i] = buffer.Iovec(freeLen)
 		}
 		var (
 			readN     uintptr
 			readErrno unix.Errno
 		)
-		for {
-			//nolint:staticcheck
-			readN, _, readErrno = unix.Syscall(unix.SYS_READV, fd, uintptr(unsafe.Pointer(&w.iovecList[0])), uintptr(len(w.iovecList)))
-			if readN != 0 || readErrno != 0 || !isEmptyDatagram(fd) {
-				break
-			}
-		}
+		//nolint:staticcheck
+		readN, _, readErrno = unix.Syscall(unix.SYS_READV, fd, uintptr(unsafe.Pointer(&w.iovecList[0])), uintptr(len(w.iovecList)))
 		//goland:noinspection GoDirectComparisonOfErrors
 		if readErrno == unix.EAGAIN || readErrno == unix.EWOULDBLOCK {
 			// Nothing was read, so the read function is about to hand control back to the
@@ -166,6 +167,14 @@ func (w *vectorisedSyscallReadWaiter) InitializeReadWaiter(options N.ReadWaitOpt
 					break
 				}
 			}
+		} else if hasCapacity && isEmptyDatagram(fd) {
+			// A zero-length datagram is one delivered packet. Release the unused
+			// batch slots and hand back exactly one empty buffer.
+			w.releaseBuffers()
+			buffer := w.options.NewBuffer()
+			w.options.PostReturn(buffer)
+			w.buffers[0] = buffer
+			w.readBuffers = 1
 		} else {
 			// EOF: no buffer is handed to the caller, so none may stay referenced by the
 			// waiter. The unused slots kept for the next batch would otherwise leak to the
