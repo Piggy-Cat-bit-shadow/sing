@@ -165,16 +165,23 @@ func (p *preconnectPool) take() *authenticatedConn {
 		return nil
 	}
 	now := time.Now()
+	expired := false
 	for len(p.idle) > 0 {
 		candidate := p.idle[len(p.idle)-1]
 		p.idle = p.idle[:len(p.idle)-1]
 		if now.Sub(candidate.idleAt) >= p.options.IdleTimeout {
 			// Expired: close it rather than hand a stale socket to a caller.
 			candidate.conn.Close()
+			expired = true
 			continue
 		}
 		p.requestRefillLocked()
 		return candidate
+	}
+	if expired {
+		// Every parked connection was dropped. Wake the loop so MinIdle is restored
+		// even when the caller immediately falls back to the cold path.
+		p.requestRefillLocked()
 	}
 	return nil
 }
@@ -264,17 +271,42 @@ func (p *preconnectPool) loop(ctx context.Context) {
 	backoff := preconnectBackoffMin
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	var idleTimer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
+	}()
 	for {
+		// Idle expiry is part of the pool's own lifecycle, not something a consumer
+		// has to trigger. Arm one timer for the earliest parked connection and prune
+		// before deciding whether a refill is needed.
+		if idleTimer != nil {
+			idleTimer.Stop()
+			idleTimer = nil
+		}
+		p.expireIdle()
+		var idleC <-chan time.Time
+		if next, ok := p.nextIdleExpiry(); ok {
+			delay := time.Until(next)
+			if delay < 0 {
+				delay = 0
+			}
+			idleTimer = time.NewTimer(delay)
+			idleC = idleTimer.C
+		}
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case <-p.refill:
 		case <-timerC:
 			timerC = nil
+		case <-idleC:
 		}
+		p.expireIdle()
 		for p.needsRefill(ctx) {
 			conn, err := p.dialForLoop(ctx)
 			if err != nil {
@@ -299,8 +331,48 @@ func (p *preconnectPool) loop(ctx context.Context) {
 			backoff = preconnectBackoffMin
 			p.releasePending()
 			p.put(conn)
+			p.expireIdle()
 		}
 	}
+}
+
+// expireIdle removes and closes every parked connection whose IdleTimeout has
+// elapsed. Closing is done after releasing the lock so a slow Close cannot stall
+// take/put, and an expired connection is removed before Close is called so it can
+// never be handed out concurrently.
+func (p *preconnectPool) expireIdle() {
+	now := time.Now()
+	var expired []*authenticatedConn
+	p.mu.Lock()
+	kept := make([]*authenticatedConn, 0, len(p.idle))
+	for _, conn := range p.idle {
+		if now.Sub(conn.idleAt) >= p.options.IdleTimeout {
+			expired = append(expired, conn)
+		} else {
+			kept = append(kept, conn)
+		}
+	}
+	p.idle = kept
+	p.mu.Unlock()
+	for _, conn := range expired {
+		conn.conn.Close()
+	}
+}
+
+// nextIdleExpiry reports the earliest time at which expireIdle has work to do.
+func (p *preconnectPool) nextIdleExpiry() (time.Time, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.idle) == 0 {
+		return time.Time{}, false
+	}
+	earliest := p.idle[0].idleAt
+	for _, conn := range p.idle[1:] {
+		if conn.idleAt.Before(earliest) {
+			earliest = conn.idleAt
+		}
+	}
+	return earliest.Add(p.options.IdleTimeout), true
 }
 
 type preconnectDialResult struct {
