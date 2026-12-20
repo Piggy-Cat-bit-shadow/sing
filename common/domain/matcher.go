@@ -25,6 +25,11 @@ func NewMatcher(domains []string, domainSuffix []string, generateLegacy bool) *M
 			continue
 		}
 		seen[domain] = true
+		if domain == "" {
+			// An empty suffix carries no labels to anchor; callers normally reject it
+			// at the config layer. Ignore it here instead of indexing an empty string.
+			continue
+		}
 		if domain[0] == '.' {
 			domainList = append(domainList, reverseDomain(string(prefixLabel)+domain))
 		} else if generateLegacy {
@@ -123,6 +128,13 @@ func (m *Matcher) Dump() (domainList []string, prefixList []string) {
 	prefixMap := make(map[string]bool)
 	for _, key := range m.set.keys() {
 		key = reverseDomain(key)
+		if key == "" {
+			// A serialized set may contain a leaf for the empty key (NewMatcher
+			// accepts it as an exact domain too). Keep it representable instead of
+			// indexing key[0] and panicking.
+			domainMap[key] = true
+			continue
+		}
 		switch key[0] {
 		case prefixLabel:
 			prefixMap[key[1:]] = true
@@ -155,6 +167,15 @@ func reverseDomain(domain string) string {
 	b := make([]byte, l)
 	for i := 0; i < l; {
 		r, n := utf8.DecodeRuneInString(domain[i:])
+		if r == utf8.RuneError && n == 1 {
+			// Domain labels arrive from wire formats (SOCKS, SNI, rule-set files) as
+			// arbitrary bytes. Keep an invalid byte as one byte at the mirrored
+			// position; encoding it as U+FFFD would need three bytes and overflow the
+			// fixed-size buffer.
+			b[l-i-1] = domain[i]
+			i++
+			continue
+		}
 		i += n
 		utf8.EncodeRune(b[l-i:], r)
 	}
