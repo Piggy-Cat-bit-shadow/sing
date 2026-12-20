@@ -161,6 +161,71 @@ func TestAuditUOTServerConnMalformedRequestCloses(t *testing.T) {
 	}
 }
 
+// TestAuditUOTServerConnSkipsUnresolvableDatagram feeds an unconnected session a
+// datagram whose destination cannot be resolved, followed by a valid datagram. The
+// failed resolution must still consume that datagram's length and payload; otherwise
+// the next address parser reads the length as a family byte and the stream is lost.
+func TestAuditUOTServerConnSkipsUnresolvableDatagram(t *testing.T) {
+	outbound, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		_ = outbound.Close()
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	serverConn := NewServerConn(outbound, Version)
+	t.Cleanup(func() { _ = serverConn.Close() })
+
+	var stream bytes.Buffer
+	request, err := EncodeRequest(Request{Destination: M.ParseSocksaddr("127.0.0.1:53")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.Write(request.Bytes())
+	request.Release()
+
+	// The NUL in the hostname makes ResolveUDPAddr fail immediately without DNS.
+	badDestination := M.Socksaddr{Fqdn: "\x00bad", Port: 53}
+	if err = AddrParser.WriteAddrPort(&stream, badDestination); err != nil {
+		t.Fatal(err)
+	}
+	_ = binary.Write(&stream, binary.BigEndian, uint16(4))
+	stream.WriteString("drop")
+
+	goodDestination := M.SocksaddrFromNet(peer.LocalAddr())
+	if err = AddrParser.WriteAddrPort(&stream, goodDestination); err != nil {
+		t.Fatal(err)
+	}
+	_ = binary.Write(&stream, binary.BigEndian, uint16(5))
+	stream.WriteString("alive")
+
+	writeDone := make(chan struct{})
+	go func() {
+		_, _ = serverConn.Write(stream.Bytes())
+		close(writeDone)
+	}()
+	if err = peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	received := make([]byte, 64)
+	n, _, readErr := peer.ReadFrom(received)
+	if readErr != nil {
+		_ = serverConn.Close()
+		t.Fatalf("valid datagram after an unresolvable one was lost (framing desynced): %v", readErr)
+	}
+	if string(received[:n]) != "alive" {
+		t.Fatalf("received %q, want alive", received[:n])
+	}
+	select {
+	case <-writeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("input write blocked")
+	}
+}
+
 // TestAuditUOTConcurrentWritesStayFramed drives many writers through the conn's write
 // lock and parses the result back: every frame must carry exactly one length header and
 // one whole payload, with no interleaving.
