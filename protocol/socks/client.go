@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing/common"
@@ -57,7 +58,7 @@ type Client struct {
 	serverAddr       M.Socksaddr
 	username         string
 	password         string
-	handshakeTimeout time.Duration
+	handshakeTimeout atomic.Int64
 	preconnect       *preconnectPool
 }
 
@@ -135,7 +136,11 @@ func NewClientFromURL(dialer N.Dialer, rawURL string) (*Client, error) {
 }
 
 func (c *Client) SetHandshakeTimeout(timeout time.Duration) {
-	c.handshakeTimeout = timeout
+	c.handshakeTimeout.Store(int64(timeout))
+}
+
+func (c *Client) getHandshakeTimeout() time.Duration {
+	return time.Duration(c.handshakeTimeout.Load())
 }
 
 func (c *Client) DialContext(ctx context.Context, network string, address M.Socksaddr) (result net.Conn, err error) {
@@ -171,8 +176,8 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 			// the connection is handed off as a tunnel.)
 			warmContext := ctx
 			cancelWarm := context.CancelFunc(func() {})
-			if c.handshakeTimeout > 0 {
-				warmContext, cancelWarm = context.WithTimeout(ctx, c.handshakeTimeout)
+			if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
+				warmContext, cancelWarm = context.WithTimeout(ctx, handshakeTimeout)
 			}
 			stopWarm := context.AfterFunc(warmContext, func() {
 				_ = warm.conn.Close()
@@ -212,9 +217,9 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 	if err != nil {
 		return nil, err
 	}
-	if c.handshakeTimeout > 0 {
+	if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.handshakeTimeout)
+		ctx, cancel = context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 	}
 	if ctx.Done() != nil {
@@ -286,9 +291,9 @@ func (c *Client) BindContext(ctx context.Context, address M.Socksaddr) (result n
 	if err != nil {
 		return nil, err
 	}
-	if c.handshakeTimeout > 0 {
+	if handshakeTimeout := c.getHandshakeTimeout(); handshakeTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.handshakeTimeout)
+		ctx, cancel = context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 	}
 	if ctx.Done() != nil {

@@ -150,7 +150,7 @@ func (p *preconnectPool) dialAndAuthenticate(ctx context.Context) (*authenticate
 		tcpConn.Close()
 		return nil, err
 	}
-	authTimeout := p.client.handshakeTimeout
+	authTimeout := p.client.getHandshakeTimeout()
 	if authTimeout <= 0 {
 		authTimeout = preconnectAuthTimeout
 	}
