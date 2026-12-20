@@ -24,6 +24,11 @@ func (c *conn) WaitReadPacket() (buffer *buf.Buffer, destination M.Socksaddr, er
 			_, err = buffer.Write(p.data.Bytes())
 			if err != nil {
 				buffer.Release()
+				buffer = nil
+				// The packet was dequeued above and this waiter now owns it.
+				// A failed copy must not strand the queued buffer; the next
+				// queued packet must stay untouched for the next read.
+				p.data.Release()
 				return
 			}
 			c.readWaitOptions.PostReturn(buffer)
