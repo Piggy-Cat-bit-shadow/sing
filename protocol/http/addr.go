@@ -9,14 +9,21 @@ import (
 
 func SourceAddress(request *http.Request) M.Socksaddr {
 	address := M.ParseSocksaddr(request.RemoteAddr)
-	forwardFrom := request.Header.Get("X-Forwarded-For")
-	if forwardFrom != "" {
+	var found bool
+	for _, forwardFrom := range request.Header.Values("X-Forwarded-For") {
 		for from := range strings.SplitSeq(forwardFrom, ",") {
-			originAddr := M.ParseAddr(from)
+			// Forwarded lists commonly put optional whitespace after the comma and
+			// may begin with an unparsable token such as "unknown".
+			originAddr := M.ParseAddr(strings.TrimSpace(from))
 			if originAddr.IsValid() {
 				address.Addr = originAddr
+				found = true
 				break
 			}
+		}
+		if found {
+			// Keep the first valid address across all field instances.
+			break
 		}
 	}
 	return address.Unwrap()
