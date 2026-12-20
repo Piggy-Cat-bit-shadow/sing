@@ -269,6 +269,8 @@ func removeHopByHopHeaders(header http.Header) {
 	header.Del("Proxy-Authorization")
 	header.Del("TE")
 	header.Del("Trailers")
+	header.Del("Trailer")
+	header.Del("Keep-Alive")
 	header.Del("Transfer-Encoding")
 	header.Del("Upgrade")
 

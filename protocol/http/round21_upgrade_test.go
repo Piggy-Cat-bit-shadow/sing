@@ -139,3 +139,23 @@ func TestRemoveHopByHopHeadersReadsEveryConnectionValue(t *testing.T) {
 		t.Fatalf("an end-to-end header was removed: X-Keep=%q", got)
 	}
 }
+
+func TestRemoveHopByHopHeadersRemovesStandardHopByHopNames(t *testing.T) {
+	header := http.Header{
+		"Keep-Alive":        {"timeout=5"},
+		"Trailer":           {"X-Checksum"},
+		"Te":                {"trailers"},
+		"Transfer-Encoding": {"chunked"},
+		"Upgrade":           {"websocket"},
+		"X-End-To-End":      {"kept"},
+	}
+	removeHopByHopHeaders(header)
+	for _, name := range []string{"Keep-Alive", "Trailer", "Te", "Transfer-Encoding", "Upgrade"} {
+		if values := header.Values(name); len(values) != 0 {
+			t.Fatalf("%s survived removeHopByHopHeaders: %v", name, values)
+		}
+	}
+	if got := header.Get("X-End-To-End"); got != "kept" {
+		t.Fatalf("end-to-end header lost: X-End-To-End=%q", got)
+	}
+}
