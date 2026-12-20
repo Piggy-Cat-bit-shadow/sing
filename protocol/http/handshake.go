@@ -100,7 +100,7 @@ func HandleConnectionEx(
 			}
 			handler.NewConnectionEx(ctx, requestConn, source, destination, onClose)
 			return nil
-		} else if strings.ToLower(request.Header.Get("Connection")) == "upgrade" {
+		} else if headerContainsToken(request.Header, "Connection", "upgrade") {
 			destination := M.ParseSocksaddrHostPortStr(request.URL.Hostname(), request.URL.Port()).Unwrap()
 			if destination.Port == 0 {
 				switch request.URL.Scheme {
@@ -272,14 +272,31 @@ func removeHopByHopHeaders(header http.Header) {
 	header.Del("Transfer-Encoding")
 	header.Del("Upgrade")
 
-	connections := header.Get("Connection")
+	connections := header.Values("Connection")
 	header.Del("Connection")
 	if len(connections) == 0 {
 		return
 	}
-	for h := range strings.SplitSeq(connections, ",") {
-		header.Del(strings.TrimSpace(h))
+	for _, connection := range connections {
+		for h := range strings.SplitSeq(connection, ",") {
+			header.Del(strings.TrimSpace(h))
+		}
 	}
+}
+
+// headerContainsToken reports whether any comma-separated value of header contains
+// token, ignoring case and optional whitespace. Connection is a token list (for
+// example "keep-alive, Upgrade"); comparing the raw field value to "upgrade"
+// missed every compliant client that listed another option first.
+func headerContainsToken(header http.Header, name string, token string) bool {
+	for _, value := range header.Values(name) {
+		for part := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func removeExtraHTTPHostPort(req *http.Request) {
