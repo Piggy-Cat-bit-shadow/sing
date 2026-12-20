@@ -44,7 +44,9 @@ func HandleConnectionEx(
 			if authOk {
 				ctx = auth.ContextWithUser(ctx, username)
 			} else {
-				keepAlive := !(request.ProtoMajor == 1 && request.ProtoMinor == 0) && strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" && request.ContentLength == 0
+				keepAlive := !(request.ProtoMajor == 1 && request.ProtoMinor == 0) &&
+					strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" &&
+					request.ContentLength == 0 && !headerContainsToken(request.Header, "Connection", "close")
 				// Since no one else is using the library, use a fixed realm until rewritten
 				headers := []string{"Proxy-Authenticate", `Basic realm="sing-box", charset="UTF-8"`}
 				if !keepAlive {
@@ -144,7 +146,9 @@ func handleHTTPConnection(
 	conn net.Conn,
 	request *http.Request, source M.Socksaddr,
 ) error {
-	keepAlive := request.ProtoAtLeast(1, 1) && strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive"
+	keepAlive := request.ProtoAtLeast(1, 1) &&
+		strings.TrimSpace(strings.ToLower(request.Header.Get("Proxy-Connection"))) == "keep-alive" &&
+		!headerContainsToken(request.Header, "Connection", "close")
 	request.RequestURI = ""
 
 	removeHopByHopHeaders(request.Header)

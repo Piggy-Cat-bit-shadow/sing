@@ -345,3 +345,40 @@ func TestHandleConnectionExHTTP10CloseDelimitedResponse(t *testing.T) {
 		t.Fatalf("response = %d %q", response.StatusCode, body)
 	}
 }
+
+func TestHandleConnectionExConnectionCloseOverridesProxyKeepAlive(t *testing.T) {
+	handler := round21FuncHandler(func(ctx context.Context, conn net.Conn, source M.Socksaddr, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	})
+	clientConn, done := round21ProxyPipe(t, handler, nil)
+	_ = clientConn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err := io.WriteString(clientConn,
+		"GET http://example.test/close HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\nProxy-Connection: keep-alive\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(clientConn)
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("response = %d %q", response.StatusCode, body)
+	}
+	if _, err = reader.ReadByte(); err == nil {
+		t.Fatal("connection stayed open after a request carrying Connection: close")
+	} else if netErr, isNetErr := err.(net.Error); isNetErr && netErr.Timeout() {
+		t.Fatal("proxy kept the connection open (read blocked until deadline) despite Connection: close")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("HandleConnectionEx did not return after Connection: close")
+	}
+}
