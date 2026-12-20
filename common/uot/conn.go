@@ -3,6 +3,7 @@ package uot
 import (
 	"encoding/binary"
 	"io"
+	"math"
 	"net"
 	"sync"
 
@@ -158,6 +159,12 @@ func (c *Conn) headerLen(destination M.Socksaddr) int {
 
 func (c *Conn) encodePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	payloadLen := buffer.Len()
+	if payloadLen > math.MaxUint16 {
+		// The on-wire length is 16 bits. Silently truncating it used to write a
+		// malformed frame (often with length zero) and report success, leaving the
+		// peer unable to find the next datagram boundary.
+		return E.New("UoT payload too large: ", payloadLen)
+	}
 	header := buf.With(buffer.ExtendHeader(c.headerLen(destination)))
 	if !c.isConnect {
 		err := AddrParser.WriteAddrPort(header, destination)
