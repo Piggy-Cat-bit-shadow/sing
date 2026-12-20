@@ -81,35 +81,56 @@ func TestDialParallelClosesLateSuccessOfLosingAttempt(t *testing.T) {
 	if conn == nil {
 		t.Fatal("nil winner")
 	}
+	winner, ok := conn.(*trackedConn)
+	if !ok {
+		t.Fatalf("unexpected winner type %T", conn)
+	}
+	if winner.closed.Load() {
+		t.Fatal("winner was closed before the caller used it")
+	}
 	// DialParallel has already returned the winner; release the blocked first
 	// attempt now so its success arrives late.
 	close(dialer.releaseFirst)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		conns := dialer.snapshot()
+		if len(conns) < 2 {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		losersClosed := true
+		for _, attemptConn := range conns {
+			if attemptConn != winner && !attemptConn.closed.Load() {
+				losersClosed = false
+				break
+			}
+		}
+		if losersClosed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	conns := dialer.snapshot()
 	if len(conns) < 2 {
 		t.Fatalf("only %d attempts started, need a winner and a loser", len(conns))
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		closed := 0
-		for _, attemptConn := range conns {
-			if attemptConn.closed.Load() {
-				closed++
-			}
-		}
-		// One conn was handed to the caller (winner); every other attempt's
-		// connection must be closed.
-		if closed >= len(conns)-1 {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	closed := 0
 	for _, attemptConn := range conns {
-		if attemptConn.closed.Load() {
-			closed++
+		if attemptConn == winner {
+			if attemptConn.closed.Load() {
+				t.Fatal("winner was closed by loser cleanup")
+			}
+			continue
+		}
+		if !attemptConn.closed.Load() {
+			t.Fatal("loser left open")
 		}
 	}
-	t.Fatalf("loser sockets not closed: %d conns, %d closed (winner expected open)", len(conns), closed)
+	if err := winner.Close(); err != nil {
+		t.Fatalf("caller Close: %v", err)
+	}
+	if !winner.closed.Load() {
+		t.Fatal("caller Close did not mark winner")
+	}
 }
 
 // TestDialParallelCancellationClosesLateSuccess is the same late-socket rule for
