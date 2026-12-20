@@ -1,6 +1,7 @@
 package pipe
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -36,14 +37,30 @@ func (p *pipe) waitReadBuffer() (buffer *buf.Buffer, err error) {
 	select {
 	case bw := <-p.rdRx:
 		buffer = p.readWaitOptions.NewBuffer()
-		var nr int
-		nr, err = buffer.Write(bw)
-		if err != nil {
+		var (
+			nr       int
+			writeErr error
+		)
+		nr, writeErr = buffer.Write(bw)
+		if writeErr != nil && !errors.Is(writeErr, io.ErrShortBuffer) {
+			// Tell the writer how much was consumed even when the read fails:
+			// its write loop is waiting for this acknowledgement.
+			p.rdTx <- nr
 			buffer.Release()
-			return
+			return nil, writeErr
 		}
-		p.readWaitOptions.PostReturn(buffer)
+		if nr == 0 && len(bw) > 0 {
+			// No room at all: finish this transfer round without consuming
+			// anything so the writer can wait for a reader with a larger
+			// buffer instead of blocking forever on rdTx.
+			p.rdTx <- nr
+			buffer.Release()
+			return nil, writeErr
+		}
 		p.rdTx <- nr
+		if nr > 0 || len(bw) == 0 {
+			p.readWaitOptions.PostReturn(buffer)
+		}
 		return
 	case <-p.localDone:
 		return nil, io.ErrClosedPipe
