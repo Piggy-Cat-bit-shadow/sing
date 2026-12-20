@@ -37,7 +37,7 @@ func UVariantLen(x uint64) int {
 
 // Deprecated: Use varbin.WriteUvarint instead.
 func WriteUVariant(writer io.Writer, value uint64) error {
-	var b [8]byte
+	var b [binary.MaxVarintLen64]byte
 	return common.Error(writer.Write(b[:binary.PutUvarint(b[:], value)]))
 }
 
