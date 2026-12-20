@@ -33,7 +33,9 @@ type PreconnectOptions struct {
 	MaxIdle int
 	// IdleTimeout closes a parked connection that has waited this long. It is the
 	// pool's only health mechanism: no ping is ever written and no read is issued,
-	// because after authentication the next frame MUST be a command request.
+	// because after authentication the next frame MUST be a command request. The pool
+	// enforces it from its own loop, not only when a later request takes a connection,
+	// and replaces the expired connection to keep MinIdle parked.
 	IdleTimeout time.Duration
 }
 
@@ -114,6 +116,12 @@ const (
 	preconnectBackoffMin = 500 * time.Millisecond
 	preconnectBackoffMax = 30 * time.Second
 
+	// preconnectAuthTimeout bounds greeting/authentication after the TCP dial when no
+	// Client handshake timeout is configured. Without any bound a proxy that accepts
+	// the socket and stays silent would pin the single refill loop and its pending
+	// slot forever.
+	preconnectAuthTimeout = 30 * time.Second
+
 	// preconnectCloseWait bounds Close's wait for the refill loop. The loop is
 	// cancelled through its context and never blocks on a dial itself, so this is a
 	// safety net for an unexpected scheduler stall, not the normal exit path.
@@ -138,10 +146,31 @@ func (p *preconnectPool) dialAndAuthenticate(ctx context.Context) (*authenticate
 	if err != nil {
 		return nil, err
 	}
-	reader := bufio.NewReader(tcpConn)
-	if err = ClientNegotiate5(tcpConn, varbin.StubReader(reader), p.client.username, p.client.password); err != nil {
+	if err = ctx.Err(); err != nil {
 		tcpConn.Close()
 		return nil, err
+	}
+	authTimeout := p.client.handshakeTimeout
+	if authTimeout <= 0 {
+		authTimeout = preconnectAuthTimeout
+	}
+	authCtx, cancelAuth := context.WithTimeout(ctx, authTimeout)
+	defer cancelAuth()
+	stopAuth := context.AfterFunc(authCtx, func() {
+		_ = tcpConn.Close()
+	})
+	reader := bufio.NewReader(tcpConn)
+	if err = ClientNegotiate5(tcpConn, varbin.StubReader(reader), p.client.username, p.client.password); err != nil {
+		stopAuth()
+		tcpConn.Close()
+		return nil, err
+	}
+	if !stopAuth() {
+		// The callback won the handoff and owns closing the socket; it may already
+		// have closed it. Report the cancellation/timeout instead of parking (or
+		// returning) a connection that is no longer safe to use.
+		tcpConn.Close()
+		return nil, authCtx.Err()
 	}
 	// Any deadline the dialer or context imposed must not leak into the parked
 	// state, or an idle connection would be killed by a timer set for a request
