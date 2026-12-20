@@ -1,6 +1,7 @@
 package deadline
 
 import (
+	"io"
 	"net"
 	"os"
 	"time"
@@ -95,6 +96,11 @@ func (r *packetReader) pipeReturnFrom(result *packetReadResult, p []byte) (n int
 	if result.buffer.IsEmpty() {
 		result.buffer.Release()
 		err = result.err
+	} else if result.err == nil {
+		// A successful datagram that did not fit p: net.PacketConn discards the
+		// excess. Re-enqueuing the tail would make the next ReadFrom return it as
+		// a second packet with the same destination.
+		result.buffer.Release()
 	} else {
 		r.result <- result
 	}
@@ -124,6 +130,12 @@ func (r *packetReader) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, 
 }
 
 func (r *packetReader) pipeReturnFromBuffer(result *packetReadResult, buffer *buf.Buffer) (M.Socksaddr, error) {
+	if result.err == nil && buffer.FreeLen() < result.buffer.Len() {
+		// The datagram does not fit the destination buffer. Drop it whole and
+		// report the short buffer; never replay its tail as a separate packet.
+		result.buffer.Release()
+		return result.destination, io.ErrShortBuffer
+	}
 	n, _ := buffer.Write(result.buffer.Bytes())
 	result.buffer.Advance(n)
 	if !result.buffer.IsEmpty() {
