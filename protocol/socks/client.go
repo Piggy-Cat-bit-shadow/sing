@@ -157,6 +157,33 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 	default:
 		return nil, E.Extend(N.ErrUnknownNetwork, network)
 	}
+	// A SOCKS5 UDP association is one logical operation made of two dials: the
+	// TCP control connection and the UDP relay connection. If the dialer opts
+	// into the association extension, give both dials (and any nested dial
+	// they perform) one shared scope. On success that scope is owned by the
+	// returned packet connection until Close; on every failure path below it
+	// is released when this method returns. CONNECT and the other commands do
+	// not begin an association.
+	var associationRelease func()
+	if command == socks5.CommandUDPAssociate {
+		if associationDialer, isAssociationDialer := common.Cast[AssociationDialer](c.dialer); isAssociationDialer {
+			associationContext, release, associationErr := associationDialer.BeginAssociation(ctx)
+			if associationErr != nil {
+				return nil, associationErr
+			}
+			if associationContext != nil {
+				ctx = associationContext
+			}
+			associationRelease = release
+		}
+	}
+	if associationRelease != nil {
+		defer func() {
+			if associationRelease != nil {
+				associationRelease()
+			}
+		}()
+	}
 	// A warm, already-authenticated connection moves greeting and authentication off
 	// this request's critical path. It is used ONLY for a TCP CONNECT: every other
 	// command (UDP ASSOCIATE, BIND) keeps the cold path, because the pool is defined
@@ -272,7 +299,12 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 			tcpConn.Close()
 			return nil, err
 		}
-		return NewAssociatePacketConn(udpConn, address, tcpConn), nil
+		packetConn := NewAssociatePacketConn(udpConn, address, tcpConn)
+		if associationRelease != nil {
+			packetConn.associationRelease = associationRelease
+			associationRelease = nil
+		}
+		return packetConn, nil
 	}
 	_ = tcpConn.Close()
 	return nil, os.ErrInvalid
