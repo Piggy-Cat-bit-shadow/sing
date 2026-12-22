@@ -13,6 +13,11 @@ import "context"
 // the returned release is idempotent and ends the scope when the returned
 // association is closed or when setup fails or is cancelled. Dialers without
 // this optional method keep the existing behavior.
+//
+// A dialer may cancel the returned context to abort the remaining setup when
+// an already-pinned path is interrupted (for example, a selection change that
+// closes the control connection). DialContext must fail instead of returning a
+// partially usable association in that case.
 type AssociationDialer interface {
 	BeginAssociation(ctx context.Context) (context.Context, func(), error)
 }

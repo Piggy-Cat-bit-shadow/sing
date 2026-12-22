@@ -2,6 +2,7 @@ package socks
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -258,7 +259,16 @@ func (c *Client) DialContext(ctx context.Context, network string, address M.Sock
 			if !stopContext() {
 				common.Close(result)
 				result = nil
-				err = ctx.Err()
+				// Preserve a typed cause from an optional association scope
+				// (for example an interrupted setup) instead of flattening it
+				// to context.Canceled. Ordinary timeout/cancellation still
+				// replaces the follow-up socket error with the context error,
+				// as before; a genuine earlier dial error must not be replaced
+				// merely because closing the socket invalidated the scope.
+				cause := context.Cause(ctx)
+				if err == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					err = cause
+				}
 			}
 		}()
 	}
