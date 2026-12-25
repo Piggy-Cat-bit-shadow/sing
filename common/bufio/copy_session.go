@@ -3,6 +3,7 @@ package bufio
 import (
 	"io"
 
+	"github.com/sagernet/sing/common/buf"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -43,6 +44,10 @@ type CopyOptions struct {
 	ReadCounters         []N.CountFunc
 	WriteCounters        []N.CountFunc
 	Handshake            N.HandshakeState
+	// BufferObserver, when non-nil, is copied into ReadWaitOptions so buffers the
+	// copy engine allocates through NewBuffer/NewPacketBuffer carry the optional
+	// lifetime observer. Nil is the default and keeps the existing path unchanged.
+	BufferObserver *buf.BufferObserver
 }
 
 // increaseBufferRetryStep is the minimum number of further bytes the copy loop copies

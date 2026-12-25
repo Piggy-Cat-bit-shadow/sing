@@ -25,7 +25,7 @@ func Copy(destination io.Writer, source io.Reader) (n int64, err error) {
 }
 
 func CopyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int) (n int64, err error) {
-	return copyWithIncreateBuffer(destination, source, increaseBufferAfter, batchSize, nil)
+	return copyWithIncreateBuffer(destination, source, increaseBufferAfter, batchSize, nil, nil)
 }
 
 // CopyWithIncreateBufferPermit is CopyWithIncreateBuffer with a growth-boundary seam.
@@ -35,10 +35,22 @@ func CopyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBuf
 // returns is called exactly once when this function returns, after the last enlarged
 // buffer has been written. See IncreaseBufferPermit for the contract.
 func CopyWithIncreateBufferPermit(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit) (n int64, err error) {
-	return copyWithIncreateBuffer(destination, source, increaseBufferAfter, batchSize, permit)
+	return copyWithIncreateBuffer(destination, source, increaseBufferAfter, batchSize, permit, nil)
 }
 
-func copyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit) (n int64, err error) {
+// CopyWithIncreateBufferPermitObserved is CopyWithIncreateBufferPermit with an optional
+// observer for the real backing capacity and final release of buffers allocated through
+// ReadWaitOptions. A nil observer is identical to CopyWithIncreateBufferPermit. The observer
+// receives no Buffer pointer and is called once per acquire and only at the successful final
+// Release, so a writer holding the buffer after WriteBuffer returns stays accounted until its
+// own Release. It covers userspace read buffers of this copy call (including read-waiter and
+// vectorised paths that allocate via ReadWaitOptions); kernel splice/direct and protocol write
+// buffers are not observed.
+func CopyWithIncreateBufferPermitObserved(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit, observer *buf.BufferObserver) (n int64, err error) {
+	return copyWithIncreateBuffer(destination, source, increaseBufferAfter, batchSize, permit, observer)
+}
+
+func copyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit, observer *buf.BufferObserver) (n int64, err error) {
 	if source == nil {
 		return 0, E.New("nil reader")
 	} else if destination == nil {
@@ -72,20 +84,21 @@ func copyWithIncreateBuffer(destination io.Writer, source io.Reader, increaseBuf
 		}
 		break
 	}
-	return copyWithCounters(destination, source, originSource, readCounters, writeCounters, increaseBufferAfter, batchSize, permit)
+	return copyWithCounters(destination, source, originSource, readCounters, writeCounters, increaseBufferAfter, batchSize, permit, observer)
 }
 
 func CopyWithCounters(destination io.Writer, source io.Reader, originSource io.Reader, readCounters []N.CountFunc, writeCounters []N.CountFunc, increaseBufferAfter int64, batchSize int) (n int64, err error) {
-	return copyWithCounters(destination, source, originSource, readCounters, writeCounters, increaseBufferAfter, batchSize, nil)
+	return copyWithCounters(destination, source, originSource, readCounters, writeCounters, increaseBufferAfter, batchSize, nil, nil)
 }
 
-func copyWithCounters(destination io.Writer, source io.Reader, originSource io.Reader, readCounters []N.CountFunc, writeCounters []N.CountFunc, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit) (n int64, err error) {
+func copyWithCounters(destination io.Writer, source io.Reader, originSource io.Reader, readCounters []N.CountFunc, writeCounters []N.CountFunc, increaseBufferAfter int64, batchSize int, permit IncreaseBufferPermit, observer *buf.BufferObserver) (n int64, err error) {
 	sourceReader := source
 	destinationWriter := destination
 	extendedDestination := NewExtendedWriter(destinationWriter)
 	extendedSource := NewExtendedReader(sourceReader)
 	readWaitOptions := N.NewReadWaitOptions(extendedSource, extendedDestination)
 	readWaitOptions.BatchSize = batchSize
+	readWaitOptions.BufferObserver = observer
 	session := NewCopySession(destinationWriter, sourceReader, originSource, CopyOptions{
 		ReadWaitOptions:      readWaitOptions,
 		IncreaseBufferAfter:  increaseBufferAfter,
@@ -93,6 +106,7 @@ func copyWithCounters(destination io.Writer, source io.Reader, originSource io.R
 		ReadCounters:         readCounters,
 		WriteCounters:        writeCounters,
 		Handshake:            N.NewHandshakeState(sourceReader, destinationWriter),
+		BufferObserver:       observer,
 	})
 	// The release is owned here, not by a route goroutine wrapper: this is the frame
 	// every exit path of the copy loops below returns through.
@@ -104,6 +118,7 @@ func copyWithCounters(destination io.Writer, source io.Reader, originSource io.R
 		extendedSource = NewExtendedReader(sourceReader)
 		readWaitOptions := N.NewReadWaitOptions(extendedSource, extendedDestination)
 		readWaitOptions.BatchSize = session.options.ReadWaitOptions.BatchSize
+		readWaitOptions.BufferObserver = session.options.BufferObserver
 		// A grant belongs to the whole copy session, not to the stage that asked for
 		// it. Without carrying IncreaseBuffer across the refresh, the first read after
 		// a handshake restart would allocate the small buffer again even though this

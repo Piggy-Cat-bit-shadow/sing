@@ -19,14 +19,39 @@ type Buffer struct {
 	end      int
 	capacity int
 	refs     atomic.Int32
-	managed  bool
+	// managed is a tri-state storage marker: bufferUnmanaged, bufferManaged
+	// (pooled) or bufferObservedUnmanaged (a make() fallback observed for
+	// lifetime accounting). It is written only when the buffer is created.
+	managed  uint8
+	observer *BufferObserver
+}
+
+const (
+	bufferUnmanaged uint8 = iota
+	bufferManaged
+	bufferObservedUnmanaged
+)
+
+// BufferObserver observes buffers created with NewSizeWithObserver.
+//
+// The observer is opt-in: nil everywhere else. OnAcquire is called once with the requested
+// size (the size passed to NewSize) and the real Go cap(data) of the backing slice.
+// OnRelease is called once at the final successful Release, after the refs claim has
+// succeeded and before the backing slice is cleared: requested is len(data) (the original
+// requested size) and backing is cap(data). Duplicate or losing Releases never call it.
+//
+// The callbacks run on the copy goroutine at each acquired/released buffer boundary. They
+// must be cheap scalar updates and must not block, retain the Buffer or call back into it.
+type BufferObserver struct {
+	OnAcquire func(requested, backing int)
+	OnRelease func(requested, backing int)
 }
 
 func New() *Buffer {
 	return &Buffer{
 		data:     Get(BufferSize),
 		capacity: BufferSize,
-		managed:  true,
+		managed:  bufferManaged,
 	}
 }
 
@@ -34,7 +59,7 @@ func NewPacket() *Buffer {
 	return &Buffer{
 		data:     Get(UDPBufferSize),
 		capacity: UDPBufferSize,
-		managed:  true,
+		managed:  bufferManaged,
 	}
 }
 
@@ -52,8 +77,27 @@ func NewSize(size int) *Buffer {
 	return &Buffer{
 		data:     data,
 		capacity: size,
-		managed:  true,
+		managed:  bufferManaged,
 	}
+}
+
+// NewSizeWithObserver is NewSize with an optional lifetime observer. With a nil observer it
+// is exactly NewSize. A non-nil observer is attached to the buffer and notified once here and
+// once at the buffer's final Release; a make() fallback (size outside the pooled range) is
+// still observed and does not call the allocator on release.
+func NewSizeWithObserver(size int, observer *BufferObserver) *Buffer {
+	buffer := NewSize(size)
+	if observer == nil || len(buffer.data) == 0 {
+		return buffer
+	}
+	if buffer.managed == bufferUnmanaged {
+		buffer.managed = bufferObservedUnmanaged
+	}
+	buffer.observer = observer
+	if observer.OnAcquire != nil {
+		observer.OnAcquire(size, cap(buffer.data))
+	}
+	return buffer
 }
 
 func As(data []byte) *Buffer {
@@ -312,7 +356,7 @@ func (b *Buffer) DecRef() {
 }
 
 func (b *Buffer) Release() {
-	if b == nil || !b.managed {
+	if b == nil || b.managed == bufferUnmanaged {
 		return
 	}
 	if b.refs.Load() > 0 {
@@ -326,16 +370,36 @@ func (b *Buffer) Release() {
 	if !b.refs.CompareAndSwap(0, -1) {
 		return
 	}
-	common.Must(Put(b.data))
+	observer := b.observer
+	requested, backing := 0, 0
+	if observer != nil {
+		requested = len(b.data)
+		backing = cap(b.data)
+	}
+	pooled := b.managed == bufferManaged
+	if pooled {
+		common.Must(Put(b.data))
+	}
 	b.data = nil
 	b.start = 0
 	b.end = 0
 	b.capacity = 0
+	b.observer = nil
+	if observer != nil && observer.OnRelease != nil {
+		observer.OnRelease(requested, backing)
+	}
 }
 
 func (b *Buffer) Leak() {
+	if b != nil && b.managed == bufferObservedUnmanaged {
+		// An observed make() fallback was never tracked by the old managed-buffer
+		// leak check. Release it in both debug and non-debug builds so the observer's
+		// lifecycle still closes; the allocator is not touched by this path.
+		b.Release()
+		return
+	}
 	if debug.Enabled {
-		if b == nil || !b.managed {
+		if b == nil || b.managed != bufferManaged {
 			return
 		}
 		refs := b.refs.Load()

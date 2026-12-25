@@ -20,6 +20,11 @@ type ReadWaitOptions struct {
 	ReadOverhead   int
 	IncreaseBuffer bool
 	BatchSize      int
+	// BufferObserver, when non-nil, is attached to every buffer this options value
+	// allocates through NewBuffer/NewPacketBuffer/NewBufferSize. It is the optional
+	// lifetime seam for a copy that wants real requested/backing capacity accounting;
+	// nil keeps the allocation path unchanged.
+	BufferObserver *buf.BufferObserver
 }
 
 func NewReadWaitOptions(source any, destination any) ReadWaitOptions {
@@ -38,7 +43,7 @@ func (o ReadWaitOptions) NeedHeadroom() bool {
 func (o ReadWaitOptions) Copy(buffer *buf.Buffer) *buf.Buffer {
 	if o.FrontHeadroom > buffer.Start() ||
 		o.RearHeadroom > buffer.FreeLen() {
-		newBuffer := buf.NewSize(buffer.Len() + o.FrontHeadroom + o.RearHeadroom)
+		newBuffer := buf.NewSizeWithObserver(buffer.Len()+o.FrontHeadroom+o.RearHeadroom, o.BufferObserver)
 		if o.FrontHeadroom > 0 {
 			newBuffer.Resize(o.FrontHeadroom, 0)
 		}
@@ -71,7 +76,7 @@ func (o ReadWaitOptions) NewBuffer() *buf.Buffer {
 	if bufferSize < minimumBufferSize {
 		bufferSize = minimumBufferSize
 	}
-	buffer := buf.NewSize(bufferSize)
+	buffer := buf.NewSizeWithObserver(bufferSize, o.BufferObserver)
 	if o.FrontHeadroom > 0 {
 		buffer.Resize(o.FrontHeadroom, 0)
 	}
@@ -90,7 +95,7 @@ func (o ReadWaitOptions) NewPacketBuffer() *buf.Buffer {
 	if bufferSize < minimumBufferSize {
 		bufferSize = minimumBufferSize
 	}
-	buffer := buf.NewSize(bufferSize)
+	buffer := buf.NewSizeWithObserver(bufferSize, o.BufferObserver)
 	if o.FrontHeadroom > 0 {
 		buffer.Resize(o.FrontHeadroom, 0)
 	}
@@ -102,7 +107,7 @@ func (o ReadWaitOptions) NewPacketBuffer() *buf.Buffer {
 
 func (o ReadWaitOptions) NewBufferSize(bufferSize int) *buf.Buffer {
 	bufferSize += o.FrontHeadroom + o.RearHeadroom
-	buffer := buf.NewSize(bufferSize)
+	buffer := buf.NewSizeWithObserver(bufferSize, o.BufferObserver)
 	if o.FrontHeadroom > 0 {
 		buffer.Resize(o.FrontHeadroom, 0)
 	}
