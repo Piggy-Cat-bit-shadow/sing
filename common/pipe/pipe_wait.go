@@ -1,10 +1,7 @@
 package pipe
 
 import (
-	"errors"
 	"io"
-	"net"
-	"os"
 
 	"github.com/sagernet/sing/common/buf"
 	N "github.com/sagernet/sing/common/network"
@@ -17,56 +14,23 @@ func (p *pipe) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
 	return false
 }
 
-func (p *pipe) WaitReadBuffer() (buffer *buf.Buffer, err error) {
-	buffer, err = p.waitReadBuffer()
-	if err != nil && err != io.EOF && err != io.ErrClosedPipe {
-		err = &net.OpError{Op: "read", Net: "pipe", Err: err}
+func (p *pipe) WaitReadBuffer() (*buf.Buffer, error) {
+	data, err := p.receive()
+	if err != nil {
+		return nil, err
 	}
-	return
-}
-
-func (p *pipe) waitReadBuffer() (buffer *buf.Buffer, err error) {
-	switch {
-	case isClosedChan(p.localDone):
-		return nil, io.ErrClosedPipe
-	case isClosedChan(p.remoteDone):
-		return nil, io.EOF
-	case isClosedChan(p.readDeadline.Wait()):
-		return nil, os.ErrDeadlineExceeded
+	buffer := p.readWaitOptions.NewBuffer()
+	// Fork's bounded read-wait buffers may be smaller than one upstream pipe
+	// message (for example MTU 1). Consume only the available prefix and tell
+	// the looped pipe writer how many bytes were accepted so it can resend the
+	// remainder; returning ErrShortBuffer here would stall that loop.
+	n := copy(buffer.FreeBytes(), data)
+	buffer.Truncate(n)
+	p.rdTx <- n
+	if n == 0 && len(data) > 0 {
+		buffer.Release()
+		return nil, io.ErrShortBuffer
 	}
-	select {
-	case bw := <-p.rdRx:
-		buffer = p.readWaitOptions.NewBuffer()
-		var (
-			nr       int
-			writeErr error
-		)
-		nr, writeErr = buffer.Write(bw)
-		if writeErr != nil && !errors.Is(writeErr, io.ErrShortBuffer) {
-			// Tell the writer how much was consumed even when the read fails:
-			// its write loop is waiting for this acknowledgement.
-			p.rdTx <- nr
-			buffer.Release()
-			return nil, writeErr
-		}
-		if nr == 0 && len(bw) > 0 {
-			// No room at all: finish this transfer round without consuming
-			// anything so the writer can wait for a reader with a larger
-			// buffer instead of blocking forever on rdTx.
-			p.rdTx <- nr
-			buffer.Release()
-			return nil, writeErr
-		}
-		p.rdTx <- nr
-		if nr > 0 || len(bw) == 0 {
-			p.readWaitOptions.PostReturn(buffer)
-		}
-		return
-	case <-p.localDone:
-		return nil, io.ErrClosedPipe
-	case <-p.remoteDone:
-		return nil, io.EOF
-	case <-p.readDeadline.Wait():
-		return nil, os.ErrDeadlineExceeded
-	}
+	p.readWaitOptions.PostReturn(buffer)
+	return buffer, nil
 }
