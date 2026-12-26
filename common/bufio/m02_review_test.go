@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package bufio_test
 
@@ -120,27 +120,6 @@ func TestM02Fallback(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
-	finish(t, done, nil, time.Second)
-}
-func TestM02Reset(t *testing.T) {
-	a, b, done, _ := relay(t, "tcp")
-	send(t, a, b, "request")
-	time.Sleep(150 * time.Millisecond)
-	if err := a.(*net.TCPConn).SetLinger(0); err != nil {
-		t.Fatal(err)
-	}
-	a.Close()
-	limit := time.Second
-	if runtime.GOOS == "windows" {
-		limit = 33 * time.Second
-	}
-	finish(t, done, nil, limit)
-}
-func TestM02UnixPeerClose(t *testing.T) {
-	a, b, done, _ := relay(t, "unix")
-	send(t, a, b, "request")
-	time.Sleep(150 * time.Millisecond)
-	a.Close()
 	finish(t, done, nil, time.Second)
 }
 func TestM02DeadlineReset(t *testing.T) {

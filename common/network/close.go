@@ -20,7 +20,7 @@ func NotifyClose(conn net.Conn, callback func()) (stop func()) {
 		return notifySocketClose(socket, callback)
 	case *net.UnixConn:
 		if socket.LocalAddr().Network() == "unix" {
-			return notifySocketClose(socket, callback)
+			return notifyUnixSocketClose(socket, callback)
 		}
 	}
 	if _, duplex := common.Cast[WriteCloser](conn); !duplex {

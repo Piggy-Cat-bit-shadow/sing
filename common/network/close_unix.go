@@ -79,3 +79,7 @@ func notifySocketClose(conn syscall.Conn, callback func()) func() {
 	}()
 	return stop
 }
+
+func notifyUnixSocketClose(conn syscall.Conn, callback func()) func() {
+	return notifySocketClose(conn, callback)
+}
