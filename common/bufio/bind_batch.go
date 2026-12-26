@@ -42,27 +42,9 @@ type boundConnectedPacketBatchWriter struct {
 }
 
 func (w *boundConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []*buf.Buffer) error {
-	originalCount := len(buffers)
-	var positionBuffer [DefaultPacketReadBatchSize]int
-	positions := positionBuffer[:0]
-	if originalCount > cap(positions) {
-		positions = make([]int, 0, originalCount)
-	}
-	count := 0
-	for index, buffer := range buffers {
-		if buffer.IsEmpty() {
-			buffer.Release()
-			continue
-		}
-		buffers[count] = buffer
-		positions = append(positions, index)
-		count++
-	}
-	clear(buffers[count:])
-	if count == 0 {
+	if len(buffers) == 0 {
 		return nil
 	}
-	buffers = buffers[:count]
 	w.access.Lock()
 	defer w.access.Unlock()
 	if cap(w.destinations) < len(buffers) {
@@ -74,23 +56,11 @@ func (w *boundConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers []*b
 	for index := range w.destinations {
 		w.destinations[index] = destination
 	}
-	err := w.writer.WritePacketBatch(buffers, w.destinations)
-	if err == nil {
-		return nil
-	}
-	if delivered, ok := packetBatchDelivered(err, count); ok {
-		remapped := make([]bool, originalCount)
-		for index := range remapped {
-			// Empty packets were consumed (released) by this wrapper before the
-			// inner batch write. Mark them delivered; their length is zero.
-			remapped[index] = true
-		}
-		for compactIndex, success := range delivered {
-			remapped[positions[compactIndex]] = success
-		}
-		return wrapPacketBatchError(err, remapped)
-	}
-	return err
+	// Zero-length UDP datagrams are real datagrams. Do not filter them out
+	// here: the inner batch writer owns the buffers and reports delivery per
+	// original position, including a zero-length datagram at position i. This
+	// keeps the delivered mask aligned without renumbering positions.
+	return w.writer.WritePacketBatch(buffers, w.destinations)
 }
 
 func (w *boundConnectedPacketBatchWriter) Upstream() any { return w.writer }

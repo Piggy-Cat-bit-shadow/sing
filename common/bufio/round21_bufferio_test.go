@@ -88,7 +88,10 @@ func TestRound21BoundConnectedBatchWriterRemapsDeliveredMask(t *testing.T) {
 	allocator := installCountingAllocator(t)
 	behavior := &round21BatchBehavior{
 		detailedErr: N.ErrPacketTooBig,
-		delivered:   []bool{true, false},
+		// The bound wrapper now forwards the empty datagram to the inner
+		// writer as a real send (M-04). The inner writer reports one result
+		// per original position, including the zero-length datagram.
+		delivered: []bool{true, true, false},
 	}
 	destination := M.ParseSocksaddr("192.0.2.1:53")
 	writer := &boundConnectedPacketBatchWriter{
@@ -117,6 +120,9 @@ func TestRound21BoundConnectedBatchWriterRemapsDeliveredMask(t *testing.T) {
 	}
 	if snapshot := allocator.snapshot(); snapshot.liveBuffers != 0 {
 		t.Fatalf("bound connected batch writer leaked %d buffers", snapshot.liveBuffers)
+	}
+	if len(behavior.payloads) != 3 || len(behavior.payloads[0]) != 0 || string(behavior.payloads[1]) != "first" || string(behavior.payloads[2]) != "second" {
+		t.Fatalf("inner writer payloads = %q, want empty/first/second in original order", behavior.payloads)
 	}
 }
 
