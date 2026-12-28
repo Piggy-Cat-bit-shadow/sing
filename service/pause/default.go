@@ -10,8 +10,14 @@ import (
 )
 
 type defaultManager struct {
-	ctx           context.Context
+	ctx context.Context
+	// access protects the list and the non-atomic state transitions. It is
+	// released before callbacks run. transition serializes state-changing
+	// operations through their synchronous callback delivery, so a pause and a
+	// wake cannot overtake each other's observers. Idempotent calls take only
+	// the atomic fast path and never wait behind a callback.
 	access        sync.Mutex
+	transition    sync.Mutex
 	devicePaused  atomic.Bool
 	networkPaused atomic.Bool
 	active        atomic.Pointer[chan struct{}]
@@ -32,45 +38,73 @@ func WithDefaultManager(ctx context.Context) context.Context {
 }
 
 func (d *defaultManager) DevicePause() {
-	d.access.Lock()
-	defer d.access.Unlock()
 	if d.devicePaused.Load() {
+		return
+	}
+	d.transition.Lock()
+	defer d.transition.Unlock()
+	d.access.Lock()
+	if d.devicePaused.Load() {
+		d.access.Unlock()
 		return
 	}
 	d.pauseLocked()
 	d.devicePaused.Store(true)
-	d.emit(EventDevicePaused)
+	callbacks := d.snapshotCallbacksLocked()
+	d.access.Unlock()
+	emitCallbacks(callbacks, EventDevicePaused)
 }
 
 func (d *defaultManager) DeviceWake() {
+	if !d.devicePaused.Load() {
+		return
+	}
+	d.transition.Lock()
+	defer d.transition.Unlock()
 	d.access.Lock()
-	defer d.access.Unlock()
 	if !d.devicePaused.Swap(false) {
+		d.access.Unlock()
 		return
 	}
 	d.wakeLocked()
-	d.emit(EventDeviceWake)
+	callbacks := d.snapshotCallbacksLocked()
+	d.access.Unlock()
+	emitCallbacks(callbacks, EventDeviceWake)
 }
 
 func (d *defaultManager) NetworkPause() {
-	d.access.Lock()
-	defer d.access.Unlock()
 	if d.networkPaused.Load() {
+		return
+	}
+	d.transition.Lock()
+	defer d.transition.Unlock()
+	d.access.Lock()
+	if d.networkPaused.Load() {
+		d.access.Unlock()
 		return
 	}
 	d.pauseLocked()
 	d.networkPaused.Store(true)
-	d.emit(EventNetworkPause)
+	callbacks := d.snapshotCallbacksLocked()
+	d.access.Unlock()
+	emitCallbacks(callbacks, EventNetworkPause)
 }
 
 func (d *defaultManager) NetworkWake() {
+	if !d.networkPaused.Load() {
+		return
+	}
+	d.transition.Lock()
+	defer d.transition.Unlock()
 	d.access.Lock()
-	defer d.access.Unlock()
 	if !d.networkPaused.Swap(false) {
+		d.access.Unlock()
 		return
 	}
 	d.wakeLocked()
-	d.emit(EventNetworkWake)
+	callbacks := d.snapshotCallbacksLocked()
+	d.access.Unlock()
+	emitCallbacks(callbacks, EventNetworkWake)
 }
 
 // pauseLocked replaces the active channel with an open one. The channel is only replaced while it is
@@ -138,8 +172,22 @@ func (d *defaultManager) WaitActiveContext(ctx context.Context) {
 	}
 }
 
-func (d *defaultManager) emit(event int) {
+func (d *defaultManager) snapshotCallbacksLocked() []Callback {
+	var callbacks []Callback
 	for element := d.callbacks.Front(); element != nil; element = element.Next() {
-		element.Value(event)
+		callbacks = append(callbacks, element.Value)
+	}
+	return callbacks
+}
+
+// emitCallbacks runs the callbacks registered for this transition synchronously
+// and in registration order. access is not held here: a callback may take its
+// consumer's locks, query state, repeat the current state idempotently, or
+// register/unregister a callback for a later transition. A callback must not
+// synchronously initiate the opposite state transition: that transition waits
+// for this dispatch to finish, just as it waits for any other in-flight one.
+func emitCallbacks(callbacks []Callback, event int) {
+	for _, callback := range callbacks {
+		callback(event)
 	}
 }
